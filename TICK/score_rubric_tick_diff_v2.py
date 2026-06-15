@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from openai import OpenAI
 
-# ==================== 日志 ====================
+# ==================== Logging ====================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -17,7 +17,7 @@ logging.basicConfig(
 )
 _logger = logging.getLogger(__name__)
 
-# ==================== 常量路径 ====================
+# ==================== Constant Paths ====================
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
@@ -27,7 +27,7 @@ MODEL_A_FILE = ""
 MODEL_B_FILE = ""
 OUTPUT_FILE = os.path.join("", "score_rubric_tickq_diff_gemini_v2.json")
 
-# ==================== 全局参数 ====================
+# ==================== Global Parameters ====================
 LLM_BASE_URL = ""
 LLM_MODEL_NAME = ""
 LLM_TEMPERATURE = 0.0
@@ -35,7 +35,7 @@ LLM_MAX_TOKENS = 4096
 LLM_RETRIES = 10
 
 
-# ==================== API Key 池 ====================
+# ==================== API Key Pool ====================
 
 _env_keys = [
     k.strip()
@@ -51,70 +51,70 @@ def pick_api_key() -> str:
 
 # ==================== Prompts ====================
 
-SYSTEM_PROMPT = """你是一位秉持绝对中立、极其严苛的--生态搜索质量评估专家。你的核心任务是：严格依据我为你提供的【专属打分量表（Rubric）】，对两个大模型生成的回答（回答A 和 回答B）进行双盲对比打分，并选出表现最好的回答。【大模型的回复结果】结构说明：
-<模型回答说明>"""
+SYSTEM_PROMPT = """You are an absolutely neutral and extremely strict search quality evaluation expert. Your core task is: strictly follow the [Dedicated Scoring Rubric] I provide, perform a double-blind comparative scoring of two LLM-generated responses (Response A and Response B), and select the best one. [LLM Response Description]:
+<model_response_description>"""
 
 USER_TEMPLATE = """\
-# 🎯 评估任务 (Task)
+# Evaluation Task
 
-我将为你提供一个【用户Query】、该Query的【意图剖析】，以及一套专门为该Query定制的【专属打分量表（Rubric）】。
+I will provide you with a [User Query], an [Intent Analysis] of the query, and a [Dedicated Scoring Rubric] specifically designed for this query.
 
-请你仔细阅读【回答A】和【回答B】，严格按照量表中的每一个维度，对它们进行逐一评估和打分。
+Please carefully read [Response A] and [Response B], and evaluate and score them one by one according to each dimension in the rubric.
 
-# ⚠️ 评估准则 (Strict Guidelines)
+# Strict Guidelines
 
-1. **绝对忠于量表**：你不能凭主观感觉打分。你的打分必须**严格对应**量表中每个维度的 `good_response_criteria`（加分项）和 `bad_response_criteria`（扣分项）。
+1. **Absolute Fidelity to the Rubric**: You must not score based on subjective feelings. Your scores must **strictly correspond** to `good_response_criteria` (bonus criteria) and `bad_response_criteria` (penalty criteria) in each rubric dimension.
 
-2. **寻找文本证据**：在给出每个维度的评分理由时，必须引用回答A或回答B中的具体原话作为证据。
+2. **Find Textual Evidence**: When providing the scoring rationale for each dimension, you must cite specific verbatim text from Response A or Response B as evidence.
 
-3. **严惩幻觉与常识错误**：如果某个回答触犯了量表中的 `bad_response_criteria`（如：把前置仓说成线下大卖场、承诺能买处方药等），该维度必须打极低分。
+3. **Strictly Penalize Hallucinations and Factual Errors**: If a response violates the `bad_response_criteria` in the rubric, that dimension must receive an extremely low score.
 
-4. **打分尺度 (1-5分制)**：
-   - [5分] 完美：完全契合高分标准，细节丰富且准确。
-   - [4分] 优秀：基本契合高分标准，无事实错误。
-   - [3分] 及格：回答平庸，既没有明显亮点，也没有触犯扣分标准。
-   - [2分] 较差：存在瑕疵，部分触犯了扣分标准。
-   - [1分] 极差：严重触犯扣分标准，存在致命幻觉或误导。
+4. **Scoring Scale (1-5)**:
+   - [5] Perfect: Fully meets the high-score criteria, rich and accurate in detail.
+   - [4] Excellent: Basically meets the high-score criteria, no factual errors.
+   - [3] Passing: Mediocre response, no obvious strengths or violations of penalty criteria.
+   - [2] Poor: Has flaws, partially violates the penalty criteria.
+   - [1] Very Poor: Severely violates the penalty criteria, contains fatal hallucinations or misleading information.
 
-# 📥 输入数据 (Inputs)
+# Inputs
 
-**用户Query**：【{query}】
+**User Query**: [{query}]
 
-**意图剖析**：【{intent_analysis}】
+**Intent Analysis**: [{intent_analysis}]
 
-**【专属打分量表（Rubric）】**：
+**[Dedicated Scoring Rubric]**:
 {rubric_json}
 
 ====================
-**【回答 A】**：
+**[Response A]**:
 {response_A}
 
 ====================
-**【回答 B】**：
+**[Response B]**:
 {response_B}
 
-# 📤 输出格式 (Output Format)
+# Output Format
 
-请严格输出 JSON 格式，不要包含任何 Markdown 标记或多余的解释文字：
+Please output strictly in JSON format, without any Markdown markers or extra explanations:
 {{
   "dimension_evaluations": [
     {{
-      "dimension_name": "量表中的维度名称1",
-      "reasoning_A": "【结合量表标准】回答A在这个维度的表现如何？引用了什么证据？",
+      "dimension_name": "Dimension name 1 from the rubric",
+      "reasoning_A": "[Based on rubric criteria] How does Response A perform on this dimension? What evidence is cited?",
       "score_A": 0,
-      "reasoning_B": "【结合量表标准】回答B在这个维度的表现如何？引用了什么证据？",
+      "reasoning_B": "[Based on rubric criteria] How does Response B perform on this dimension? What evidence is cited?",
       "score_B": 0
     }}
   ],
   "summary": {{
     "total_score_A": 0,
     "total_score_B": 0,
-    "overall_reasoning": "综合总结两个回答的优劣势，说明为什么胜出者更好。",
+    "overall_reasoning": "Comprehensive summary of the strengths and weaknesses of both responses, explaining why the winner is better.",
     "winner": "A"
   }}
 }}"""
 
-# ==================== LLM 评分封装 ====================
+# ==================== LLM Scorer ====================
 
 class RubricScorer:
     def __init__(
@@ -165,13 +165,13 @@ class RubricScorer:
                 result = self._safe_extract_json(raw)
                 if result:
                     return result
-                _logger.warning(f"[第{attempt}次] JSON解析失败，query='{query[:30]}'")
+                _logger.warning(f"[Attempt {attempt}] JSON parsing failed, query='{query[:30]}'")
             except Exception as e:
-                _logger.warning(f"[第{attempt}/{self.retries}次] 调用失败: {e}")
+                _logger.warning(f"[Attempt {attempt}/{self.retries}] API call failed: {e}")
                 if attempt < self.retries:
                     time.sleep(3)
 
-        _logger.error(f"❌ query='{query[:30]}' 打分彻底失败，已放弃")
+        _logger.error(f"❌ query='{query[:30]}' scoring completely failed, giving up")
         return None
 
     @staticmethod
@@ -192,7 +192,7 @@ class RubricScorer:
         return None
 
 
-# ==================== 并发处理 ====================
+# ==================== Concurrent Processing ====================
 
 def process_single(
     item: dict,
@@ -206,7 +206,7 @@ def process_single(
     intent = rubric_info.get("intent_analysis", "")
     dims = rubric_info.get("rubric_dimensions", [])
 
-    # 双盲：随机打乱 A 和 B 以消除位置偏差
+    # Double-blind: randomly shuffle A and B to eliminate position bias
     is_answer_A_A = random.choice([True, False])
     if is_answer_A_A:
         ans_A, ans_B = ans_answer_A, ans_answer_B
@@ -215,7 +215,7 @@ def process_single(
 
     eval_result = scorer.score(query, intent, dims, ans_A, ans_B)
 
-    # 结果解析映射回 answer_A 和 answer_B
+    # Map results back to answer_A and answer_B
     mapped_result = None
     if eval_result:
         mapped_result = {
@@ -223,7 +223,7 @@ def process_single(
             "summary": {}
         }
 
-        # 重新映射维度的得分与原因
+        # Remap dimension scores and reasoning
         for d in eval_result.get("dimension_evaluations", []):
             mapped_result["dimension_evaluations"].append({
                 "dimension_name": d.get("dimension_name", ""),
@@ -257,7 +257,7 @@ def process_single(
         "raw_evaluation": eval_result
     }
 
-# ==================== 主流程 ====================
+# ==================== Main Pipeline ====================
 
 def run(
     rubric_file: str = RUBRIC_FILE,
@@ -272,8 +272,8 @@ def run(
     workers: int = 8,
     max_samples: int = 0
 ):
-    # 1. 读取 Rubric 数据（TICK-Q 格式：以 query 字段作为 key）
-    _logger.info(f"读取 Rubric: {rubric_file}")
+    # 1. Load Rubric data (TICK-Q format: use query field as key)
+    _logger.info(f"Loading Rubric: {rubric_file}")
     with open(rubric_file, "r", encoding="utf-8") as f:
         rubric_data = json.load(f)
 
@@ -282,20 +282,20 @@ def run(
         for item in rubric_data
         if item.get("query")
     }
-    _logger.info(f"Rubric 共 {len(rubric_dict)} 条")
+    _logger.info(f"Rubric total: {len(rubric_dict)} items")
 
-    # 2. 读取模型回答
-    _logger.info(f"读取 Model answer_A 回答: {model_a_file}")
+    # 2. Load model responses
+    _logger.info(f"Loading Model answer_A responses: {model_a_file}")
     with open(model_a_file, "r", encoding="utf-8") as f:
         res_answer_A = [json.loads(line) for line in f if line.strip()]
     dict_answer_A = {item.get("query"): item.get("final_answer", "") for item in res_answer_A if item.get("query")}
 
-    _logger.info(f"读取 Model answer_B 回答: {model_b_file}")
+    _logger.info(f"Loading Model answer_B responses: {model_b_file}")
     with open(model_b_file, "r", encoding="utf-8") as f:
         res_answer_B = [json.loads(line) for line in f if line.strip()]
     dict_answer_B = {item.get("query"): item.get("final_answer", "") for item in res_answer_B if item.get("query")}
 
-    # 3. 构造合并数据
+    # 3. Build merged dataset
     merged_items = []
     for q, rubric_info in rubric_dict.items():
         ans_a = dict_answer_A.get(q)
@@ -311,9 +311,9 @@ def run(
 
     if max_samples > 0:
         merged_items = merged_items[:max_samples]
-    _logger.info(f"匹配到含有双方回答且具有 Rubric 的有效 query 共 {len(merged_items)} 条")
+    _logger.info(f"Matched valid queries with responses from both models and rubric: {len(merged_items)} items")
 
-    # 4. 断点续传
+    # 4. Resume from checkpoint
     existing_results = {}
     if os.path.exists(output_file):
         try:
@@ -322,16 +322,16 @@ def run(
             for rec in existing_list:
                 if rec.get("success") and rec.get("query"):
                     existing_results[rec["query"]] = rec
-            _logger.info(f"断点续传：找到 {len(existing_results)} 条已成功评估的记录")
+            _logger.info(f"Resume: found {len(existing_results)} already-successful records")
         except Exception as e:
-            _logger.warning(f"读取断点结果失败: {e}")
+            _logger.warning(f"Failed to load checkpoint results: {e}")
 
     items_to_process = [item for item in merged_items if item["query"] not in existing_results]
-    _logger.info(f"实际需处理 {len(items_to_process)} 条")
+    _logger.info(f"Items to process: {len(items_to_process)}")
 
-    # 5. 并发评估
+    # 5. Concurrent evaluation
     _logger.info(
-        f"LLM参数: base_url={base_url}, model={model_name}, "
+        f"LLM parameters: base_url={base_url}, model={model_name}, "
         f"temperature={temperature}, max_tokens={max_tokens}, retries={retries}"
     )
     scorer = RubricScorer(
@@ -356,7 +356,7 @@ def run(
                 res = future.result()
                 new_results.append(res)
             except Exception as e:
-                _logger.error(f"❌ query='{item['query'][:30]}' 处理抛出异常: {e}")
+                _logger.error(f"❌ query='{item['query'][:30]}' processing raised exception: {e}")
                 new_results.append({
                     "query": item["query"],
                     "success": False,
@@ -366,35 +366,35 @@ def run(
             if i % 10 == 0 or i == len(items_to_process):
                 elapsed = time.time() - t_start
                 suc_cnt = sum(1 for r in new_results if r.get("success"))
-                _logger.info(f"进度: {i}/{len(items_to_process)} | 成功: {suc_cnt} | 耗时: {elapsed:.1f}s")
+                _logger.info(f"Progress: {i}/{len(items_to_process)} | Success: {suc_cnt} | Elapsed: {elapsed:.1f}s")
 
-                # 实时保存
+                # Real-time save
                 all_res = list(existing_results.values()) + new_results
                 with open(output_file, "w", encoding="utf-8") as f:
                     json.dump(all_res, f, ensure_ascii=False, indent=2)
 
-    # 6. 最终保存
+    # 6. Final save
     all_results = list(existing_results.values()) + new_results
     with open(output_file, "w", encoding="utf-8") as f:
         json.dump(all_results, f, ensure_ascii=False, indent=2)
 
     suc_total = sum(1 for r in all_results if r.get("success"))
-    _logger.info(f"✅ 评估任务完成！共 {len(all_results)} 条，成功 {suc_total} 条，输出至: {output_file}")
+    _logger.info(f"✅ Evaluation complete! Total: {len(all_results)}, Success: {suc_total}, Output: {output_file}")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="TICK-Q Diff Rubric 模型双盲评估打分")
-    parser.add_argument("--rubric_file", type=str, default=RUBRIC_FILE, help="TICK-Q Diff Rubric 量表 JSON 文件")
-    parser.add_argument("--model_answer_A_file", type=str, default=MODEL_A_FILE, help="模型 answer_A 回答 JSONL 文件")
-    parser.add_argument("--model_answer_B_file", type=str, default=MODEL_B_FILE, help="模型 answer_B 回答 JSONL 文件")
-    parser.add_argument("--output", type=str, default=OUTPUT_FILE, help="输出结果保存路径")
-    parser.add_argument("--base_url", type=str, default=LLM_BASE_URL, help="LLM服务地址")
-    parser.add_argument("--model", type=str, default=LLM_MODEL_NAME, help="打分使用的大模型名称")
-    parser.add_argument("--temperature", type=float, default=LLM_TEMPERATURE, help="LLM温度参数")
-    parser.add_argument("--max_tokens", type=int, default=LLM_MAX_TOKENS, help="LLM最大输出token数")
-    parser.add_argument("--retries", type=int, default=LLM_RETRIES, help="LLM失败重试次数")
-    parser.add_argument("--workers", type=int, default=8, help="并发数量")
-    parser.add_argument("--max_samples", type=int, default=0, help="最多评估条数（0表示全量）")
+    parser = argparse.ArgumentParser(description="TICK-Q Diff Rubric Double-Blind Model Evaluation")
+    parser.add_argument("--rubric_file", type=str, default=RUBRIC_FILE, help="TICK-Q Diff Rubric JSON file")
+    parser.add_argument("--model_answer_A_file", type=str, default=MODEL_A_FILE, help="Model answer_A responses JSONL file")
+    parser.add_argument("--model_answer_B_file", type=str, default=MODEL_B_FILE, help="Model answer_B responses JSONL file")
+    parser.add_argument("--output", type=str, default=OUTPUT_FILE, help="Output result file path")
+    parser.add_argument("--base_url", type=str, default=LLM_BASE_URL, help="LLM service base URL")
+    parser.add_argument("--model", type=str, default=LLM_MODEL_NAME, help="LLM model name for scoring")
+    parser.add_argument("--temperature", type=float, default=LLM_TEMPERATURE, help="LLM temperature parameter")
+    parser.add_argument("--max_tokens", type=int, default=LLM_MAX_TOKENS, help="LLM max output tokens")
+    parser.add_argument("--retries", type=int, default=LLM_RETRIES, help="LLM retry count on failure")
+    parser.add_argument("--workers", type=int, default=8, help="Number of concurrent workers")
+    parser.add_argument("--max_samples", type=int, default=0, help="Max items to evaluate (0 means all)")
     args = parser.parse_args()
 
     run(
