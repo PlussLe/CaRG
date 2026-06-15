@@ -1,18 +1,20 @@
 """
-rubric_generation.py  (BSM-Q 三阶段流水线版本)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-针对 sampled_query_ids.json 中的每条 query，通过 BSM 三阶段流水线生成专业打分量表（Rubric）：
+rubric_generation.py  (BSM-Q Three-Stage Pipeline)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+For each query in sampled_query_ids.json, generate a professional scoring
+rubric via the BSM-Q three-stage pipeline:
 
-  Stage 1 – Branch : query -> 拆解成若干 query-specific 评价分支
-  Stage 2 – Solve  : query + branches -> 每个分支生成 candidate rubric item
-  Stage 3 – Merge  : query + candidate rubrics -> 去重、压缩、格式统一，得到最终 rubric
+  Stage 1 - Branch : query -> decompose into query-specific evaluation branches
+  Stage 2 - Solve  : query + branches -> generate candidate rubric items per branch
+  Stage 3 - Merge  : query + candidate rubrics -> deduplicate, compress, and
+                     format into the final rubric
 
-输入：
+Input:
   
 
-输出：
+Output:
   
-用法:
+Usage:
     python rubric_generation.py
     python rubric_generation.py --workers 8 --max_samples 100
 """
@@ -28,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from openai import OpenAI
 
-# ==================== 日志 ====================
+# ==================== Logging ====================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -36,13 +38,13 @@ logging.basicConfig(
 )
 _logger = logging.getLogger(__name__)
 
-# ==================== 常量路径 ====================
+# ==================== Constant Paths ====================
 
 INPUT_FILE = ""
 OUTPUT_DIR = ""
 OUTPUT_FILE = os.path.join(OUTPUT_DIR, "rubric_output_bsmq_gpt-4.1.json")
 
-# ==================== API Key 池 ====================
+# ==================== API Key Pool ====================
 
 _env_keys = [
     k.strip()
@@ -55,15 +57,18 @@ API_KEYS = _env_keys or [
 
 
 def pick_api_key() -> str:
-    """从 API_KEYS 列表中随机取一个 key 返回。"""
+    """Randomly select and return one key from the API_KEYS list."""
     return random.choice(API_KEYS)
 
 
-# ==================== BSM-Q Prompt ====================
+# ==================== BSM-Q Prompts ====================
 
 BSM_Q_BRANCH_SYSTEM_PROMPT = """
 
-你是一位资深的本地生活搜索质量评估专家。你的任务是根据用户 Query，将"如何评价一个纯文本回答是否满足该需求"这一宏大目标，拆解成若干个独立、具体的评价分支（Evaluation Branches）。
+You are a senior local-life search quality evaluation expert. Your task is to
+decompose the high-level goal of "how to evaluate whether a plain-text response
+satisfies the given user need" into a set of independent, concrete evaluation
+branches (Evaluation Branches) based on the user Query.
 
 """
 
@@ -71,21 +76,29 @@ BSM_Q_BRANCH_USER_TEMPLATE = """
 
 # Task
 
-请深度剖析给定的用户 Query，拆解出一组 Query-specific 的评价分支（Branches）。
+Deeply analyze the given user Query and extract a set of Query-specific
+Evaluation Branches.
 
-这些分支将作为后续生成正式打分量表（Rubric）的骨架。
+These branches will serve as the skeleton for generating the formal scoring
+rubric (Rubric) in subsequent stages.
 
 # Requirements
 
-1. **独立与互斥**：每个 Branch 必须对应一个独立的评价维度，分支之间尽量不要有语义重叠。
+1. **Independent and mutually exclusive**: Each Branch must correspond to an
+   independent evaluation dimension; semantic overlap between branches should
+   be minimized.
 
-2. **紧扣语境**：Branch 必须紧扣当前 Query 的显式需求和潜在痛点。严禁生成"相关性"、"准确性"、"是否有帮助"等放之四海而皆准的废话分支。
+2. **Tightly anchored to context**: Each Branch must be tightly anchored to the
+   explicit needs and potential pain points of the current Query. Do NOT generate
+   generic, all-purpose branches such as "relevance", "accuracy", or "helpfulness".
 
-3. **纯文本约束**：不要包含无法通过"纯文本回答"判断的要求（例如 UI 卡片、前端按钮、图片、地图交互、线下实时排队状态等）。
+3. **Plain-text constraint**: Do not include requirements that cannot be judged
+   from a plain-text response (e.g., UI cards, frontend buttons, images, map
+   interactions, real-time offline queue status).
 
-4. **数量控制**：拆解出 3-8 个最核心的 Branch。
+4. **Quantity control**: Extract 3–8 of the most essential Branches.
 
-# Output Format (严格输出 JSON，不要输出任何 Markdown 标记)
+# Output Format (strict JSON output; no Markdown markers)
 
 {{
 
@@ -95,9 +108,9 @@ BSM_Q_BRANCH_USER_TEMPLATE = """
 
       "id": "B1",
 
-      "name": "简短的中文维度名",
+      "name": "Short dimension name",
 
-      "description": "详细说明该分支具体考察什么，必须结合当前 Query 的具体语境。"
+      "description": "Detailed description of what this branch evaluates, anchored to the current Query context."
 
     }}
 
@@ -107,13 +120,15 @@ BSM_Q_BRANCH_USER_TEMPLATE = """
 
 # Input
 
-用户 Query：【{query}】
+User Query: [{query}]
 
 """
 
 BSM_Q_SOLVE_SYSTEM_PROMPT = """
 
-你是一位搜索评估 Rubric 生成专家。你的任务是根据用户 Query 和预先拆解好的评价分支（Branches），为每个分支生成具象化、可落地的打分标准。
+You are a search-evaluation Rubric generation expert. Your task is to generate
+concrete, actionable scoring criteria for each evaluation branch based on the
+user Query and the pre-defined branches.
 
 """
 
@@ -121,21 +136,28 @@ BSM_Q_SOLVE_USER_TEMPLATE = """
 
 # Task
 
-我将提供一个用户 Query，以及一组评价分支（Evaluation Branches）。
+I will provide a user Query and a set of Evaluation Branches.
 
-请你针对每个 Branch 生成 1 个正式的 Rubric Item，用于评价大模型针对该 Query 生成的【纯文本回答】的质量。
+For each Branch, generate 1 formal Rubric Item to evaluate the quality of the
+LLM's [plain-text response] for this Query.
 
 # Requirements
 
-1. **来源忠实**：每个 Rubric Item 必须来源于某个 Branch，不得脱离 Branch 随意发散。
+1. **Source fidelity**: Each Rubric Item must originate from a specific Branch;
+   do not deviate freely from the Branch.
 
-2. **具象化标准**：高分/扣分标准必须极度具象，结合当前 Query 的具体语境。严禁单独使用"相关"、"准确"等空泛词汇。
+2. **Concrete criteria**: High-score / penalty criteria must be highly specific
+   and grounded in the current Query context. Do NOT use vague terms like
+   "relevant" or "accurate" in isolation.
 
-3. **纯文本约束**：标准必须是评估员仅凭阅读纯文本就能判断的，绝不能要求核实线下实时状态或前端 UI。
+3. **Plain-text constraint**: Criteria must be judgeable by a human evaluator
+   who reads only the plain text — never require verification of real-time
+   offline status or frontend UI elements.
 
-4. **防重叠**：尽量确保针对不同 Branch 生成的 Item 评价的是不同的错误类型。
+4. **Anti-overlap**: Try to ensure that items generated for different Branches
+   evaluate different types of errors.
 
-# Output Format (严格输出 JSON，不要输出任何 Markdown 标记)
+# Output Format (strict JSON output; no Markdown markers)
 
 {{
 
@@ -143,11 +165,11 @@ BSM_Q_SOLVE_USER_TEMPLATE = """
 
     {{
 
-      "dimension_name": "基于 Branch 提炼的维度名",
+      "dimension_name": "Dimension name derived from the Branch",
 
-      "good_response_criteria": "【紧扣Query】什么样的纯文本回答在该维度表现好...",
+      "good_response_criteria": "[Query-specific] What does a good plain-text response look like on this dimension?...",
 
-      "bad_response_criteria": "【紧扣Query】什么样的纯文本回答在该维度表现差（明确扣分点）...",
+      "bad_response_criteria": "[Query-specific] What does a poor plain-text response look like (specific penalty points)?...",
 
       "source_branch_ids": ["B1"]
 
@@ -159,9 +181,9 @@ BSM_Q_SOLVE_USER_TEMPLATE = """
 
 # Input
 
-用户 Query：【{query}】
+User Query: [{query}]
 
-Evaluation Branches：
+Evaluation Branches:
 
 {branches_json}
 
@@ -169,9 +191,10 @@ Evaluation Branches：
 
 BSM_Q_MERGE_SYSTEM_PROMPT = """
 
-你是一位顶尖的搜索评估 Rubric 归并与审核专家。
+You are a top-tier search-evaluation Rubric merging and review expert.
 
-你的核心任务是对初步生成的 Candidate Rubrics 进行合并、去重、压缩，并输出最终的、符合严格格式的打分量表。
+Your core task is to merge, deduplicate, and compress the preliminary Candidate
+Rubrics, and output a final scoring rubric that conforms to the strict format.
 
 """
 
@@ -179,35 +202,44 @@ BSM_Q_MERGE_USER_TEMPLATE = """
 
 # Task
 
-我将提供一个用户 Query，以及一组由不同分支生成的候选打分标准（Candidate Rubrics）。
+I will provide a user Query and a set of Candidate Rubrics generated from
+different branches.
 
-请你将这些候选标准进行全局审视、合并与压缩，生成最终的 Rubric。
+Please review all candidates globally, merge and compress them into the final
+Rubric.
 
-# Core Constraints (核心合并准则)
+# Core Constraints
 
-1. **MECE 原则（去重与合并）**：这是最重要的任务！仔细检查所有候选标准，如果发现语义重复或高度相近的维度，必须将它们合并为一个维度，绝不允许同一个错误在最终 Rubric 中被重复扣分。
+1. **MECE principle (deduplication and merging)**: This is the most important
+   task! Carefully inspect all candidate criteria. If semantically duplicate or
+   highly similar dimensions are found, they MUST be merged into one — the same
+   error must never be double-penalized in the final Rubric.
 
-2. **剔除废话**：果断删除那些过于泛化、不可落地、或违背"纯文本评估"原则的无效标准。
+2. **Remove filler content**: Decisively remove criteria that are overly generic,
+   not actionable, or violate the "plain-text evaluation" principle.
 
-3. **保留核心**：不得删除 Query 中非常关键的显式约束和业务痛点。
+3. **Preserve core constraints**: Do NOT remove explicit constraints and business
+   pain points that are critical for the Query.
 
-4. **数量控制**：合并压缩后，最终的 Rubric 维度数量严格控制在 **3-8 条** 之间。
+4. **Quantity control**: After merging and compressing, the final number of
+   Rubric dimensions must be strictly between **3 and 8**.
 
-# Output Format (严格输出 JSON，必须与下方结构完全一致，不要输出多余文字)
+# Output Format (strict JSON output; must exactly match the structure below;
+# no extra text)
 
 {{
 
-  "intent_analysis": "基于候选标准，综合简述用户的核心诉求与潜在痛点（50字以内）。",
+  "intent_analysis": "Briefly summarize the user's core needs and potential pain points based on the candidates (within 50 words).",
 
   "rubric_dimensions": [
 
     {{
 
-      "dimension_name": "合并后的最终维度名",
+      "dimension_name": "Final merged dimension name",
 
-      "good_response_criteria": "【紧扣Query】具体的高分纯文本回答表现...",
+      "good_response_criteria": "[Query-specific] Concrete high-scoring plain-text response behavior...",
 
-      "bad_response_criteria": "【紧扣Query】具体的扣分纯文本回答表现...",
+      "bad_response_criteria": "[Query-specific] Concrete penalty-triggering plain-text response behavior...",
 
       "source_branch_ids": ["B1", "B2"]
 
@@ -219,19 +251,19 @@ BSM_Q_MERGE_USER_TEMPLATE = """
 
 # Input
 
-用户 Query：【{query}】
+User Query: [{query}]
 
-Candidate Rubrics：
+Candidate Rubrics:
 
 {candidate_rubrics_json}
 
 """
 
 
-# ==================== LLM 调用封装 ====================
+# ==================== LLM Wrapper ====================
 
 class RubricGenerator:
-    """调用大模型，通过 BSM-Q 三阶段流水线为单条 query 生成 Rubric"""
+    """Calls the LLM to generate a Rubric for a single query via the BSM-Q pipeline."""
 
     def __init__(
         self,
@@ -253,7 +285,7 @@ class RubricGenerator:
         user_content: str,
         label: str = "",
     ) -> dict | None:
-        """通用 LLM 调用，带重试逻辑，返回解析后的 dict 或 None。"""
+        """Generic LLM call with retry logic; returns parsed dict or None."""
         for attempt in range(1, self.retries + 1):
             try:
                 api_key = pick_api_key()
@@ -272,17 +304,17 @@ class RubricGenerator:
                 if result:
                     return result
                 _logger.warning(
-                    f"[{label} 第{attempt}次] JSON解析失败，原始: {raw[:200]}"
+                    f"[{label} attempt {attempt}] JSON parse failed, raw: {raw[:200]}"
                 )
             except Exception as e:
-                _logger.warning(f"[{label} 第{attempt}/{self.retries}次] 调用失败: {e}")
+                _logger.warning(f"[{label} attempt {attempt}/{self.retries}] Call failed: {e}")
                 if attempt < self.retries:
                     time.sleep(5)
-        _logger.error(f"❌ [{label}] 彻底失败，已放弃")
+        _logger.error(f"[{label}] Permanently failed, giving up.")
         return None
 
     def branch(self, query: str) -> dict | None:
-        """Stage 1: 将 query 拆解为评价分支"""
+        """Stage 1: Decompose the query into evaluation branches."""
         user_content = BSM_Q_BRANCH_USER_TEMPLATE.format(query=query)
         return self._call_llm(
             system_prompt=BSM_Q_BRANCH_SYSTEM_PROMPT,
@@ -291,7 +323,7 @@ class RubricGenerator:
         )
 
     def solve(self, query: str, branches: dict) -> dict | None:
-        """Stage 2: 根据分支生成 candidate rubric items"""
+        """Stage 2: Generate candidate rubric items for each branch."""
         branches_json_str = json.dumps(
             branches.get("branches", []),
             ensure_ascii=False,
@@ -308,7 +340,7 @@ class RubricGenerator:
         )
 
     def merge(self, query: str, candidate_rubrics: dict) -> dict | None:
-        """Stage 3: 合并、去重、压缩为最终 rubric"""
+        """Stage 3: Merge, deduplicate, and compress into the final rubric."""
         candidate_rubrics_json_str = json.dumps(
             candidate_rubrics.get("candidate_rubrics", []),
             ensure_ascii=False,
@@ -326,39 +358,39 @@ class RubricGenerator:
 
     def generate(self, query: str) -> dict | None:
         """
-        BSM-Q 三阶段流水线入口：
-          Stage 1 – Branch : 拆解评价分支
-          Stage 2 – Solve  : 为每个分支生成 candidate rubric
-          Stage 3 – Merge  : 合并去重，输出最终 rubric
-        任何阶段失败则返回 None。
+        BSM-Q three-stage pipeline entry point:
+          Stage 1 - Branch : decompose evaluation branches
+          Stage 2 - Solve  : generate candidate rubric per branch
+          Stage 3 - Merge  : merge and deduplicate into final rubric
+        Returns None if any stage fails.
         """
         # Stage 1: Branch
         branches = self.branch(query)
         if not branches:
-            _logger.error(f"❌ Stage1 Branch 失败，query='{query[:30]}'")
+            _logger.error(f"Stage 1 Branch failed, query='{query[:30]}'")
             return None
         _logger.info(
-            f"✅ Stage1 Branch 完成，共 {len(branches.get('branches', []))} 个分支，"
+            f"Stage 1 Branch done, {len(branches.get('branches', []))} branches, "
             f"query='{query[:30]}'"
         )
 
         # Stage 2: Solve
         candidate_rubrics = self.solve(query, branches)
         if not candidate_rubrics:
-            _logger.error(f"❌ Stage2 Solve 失败，query='{query[:30]}'")
+            _logger.error(f"Stage 2 Solve failed, query='{query[:30]}'")
             return None
         _logger.info(
-            f"✅ Stage2 Solve 完成，共 {len(candidate_rubrics.get('candidate_rubrics', []))} 个候选维度，"
+            f"Stage 2 Solve done, {len(candidate_rubrics.get('candidate_rubrics', []))} candidates, "
             f"query='{query[:30]}'"
         )
 
         # Stage 3: Merge
         final_rubric = self.merge(query, candidate_rubrics)
         if not final_rubric:
-            _logger.error(f"❌ Stage3 Merge 失败，query='{query[:30]}'")
+            _logger.error(f"Stage 3 Merge failed, query='{query[:30]}'")
             return None
         _logger.info(
-            f"✅ Stage3 Merge 完成，最终 {len(final_rubric.get('rubric_dimensions', []))} 个维度，"
+            f"Stage 3 Merge done, {len(final_rubric.get('rubric_dimensions', []))} dimensions, "
             f"query='{query[:30]}'"
         )
 
@@ -370,7 +402,7 @@ class RubricGenerator:
 
     @staticmethod
     def _safe_extract_json(text: str) -> dict | None:
-        """从模型输出中安全提取 JSON 对象"""
+        """Safely extract a JSON object from model output."""
         text = text.strip()
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
@@ -387,21 +419,21 @@ class RubricGenerator:
         return None
 
 
-# ==================== 并发处理 ====================
+# ==================== Concurrent Processing ====================
 
 def process_single(
     item: tuple[str, dict],
     generator: RubricGenerator,
 ) -> dict:
     """
-    处理单条记录（BSM-Q 三阶段流水线）。
+    Process a single record through the BSM-Q three-stage pipeline.
 
     Args:
         item: (query_id, info_dict)
-        generator: RubricGenerator 实例
+        generator: RubricGenerator instance
 
     Returns:
-        处理结果 dict
+        Processing result dict
     """
     query_id, info = item
     keyword = info.get("keyword", "")
@@ -416,15 +448,15 @@ def process_single(
         "second_cate": info.get("second_cate", ""),
         "third_cate": info.get("third_cate", ""),
         "success": result is not None,
-        "pipeline_result": result,  # 包含 branches / candidate_rubrics / final_rubric
+        "pipeline_result": result,  # contains branches / candidate_rubrics / final_rubric
     }
 
 
-# ==================== 保存格式 ====================
+# ==================== Output Format ====================
 
 def _flatten_record(record: dict) -> dict:
     """
-    压平为最终保存格式：
+    Flatten to the final save format:
     {
         "query_id": ...,
         "query": ...,
@@ -465,8 +497,8 @@ def _save_results(
     original_items: list[tuple],
 ) -> None:
     """
-    按原始输入顺序对结果排序后，压平为简洁格式保存到文件。
-    只保存成功的条目。
+    Sort results in the original input order, flatten to a concise format,
+    and save to file. Only successful records are saved.
     """
     os.makedirs(os.path.dirname(output_file), exist_ok=True)
     order_map = {qid: idx for idx, (qid, _) in enumerate(original_items)}
@@ -483,7 +515,7 @@ def _save_results(
         json.dump(flattened, f, ensure_ascii=False, indent=2)
 
 
-# ==================== 主流程 ====================
+# ==================== Main Flow ====================
 
 def run(
     input_file: str = INPUT_FILE,
@@ -496,17 +528,17 @@ def run(
     retries: int = 20,
     max_samples: int = 200,
 ):
-    # 加载输入数据
-    _logger.info(f"加载输入数据: {input_file}")
+    # Load input data
+    _logger.info(f"Loading input data: {input_file}")
     with open(input_file, "r", encoding="utf-8") as f:
         data: dict = json.load(f)
 
     items = list(data.items())
     if max_samples > 0:
         items = items[:max_samples]
-    _logger.info(f"共 {len(items)} 条待处理")
+    _logger.info(f"Total records to process: {len(items)}")
 
-    # 断点续传：读取已有输出
+    # Resume: load existing output
     existing_results: dict[str, dict] = {}
     if os.path.exists(output_file):
         try:
@@ -529,15 +561,15 @@ def run(
                             },
                         },
                     }
-            _logger.info(f"断点续传：已找到 {len(existing_results)} 条成功记录，跳过重复处理")
+            _logger.info(f"Resume: found {len(existing_results)} already-successful records, skipping them.")
         except Exception as e:
-            _logger.warning(f"读取已有结果失败，将从头开始: {e}")
+            _logger.warning(f"Failed to load existing results, starting from scratch: {e}")
 
-    # 过滤已处理成功的条目
+    # Filter already-processed records
     items_to_process = [
         (qid, info) for qid, info in items if qid not in existing_results
     ]
-    _logger.info(f"实际需要处理: {len(items_to_process)} 条")
+    _logger.info(f"Records actually to process: {len(items_to_process)}")
 
     generator = RubricGenerator(
         base_url=base_url,
@@ -562,7 +594,7 @@ def run(
                 new_results.append(res)
             except Exception as e:
                 item = future_to_item[future]
-                _logger.error(f"❌ query_id={item[0]} 处理异常: {e}")
+                _logger.error(f"query_id={item[0]} raised exception: {e}")
                 new_results.append({
                     "query_id": item[0],
                     "keyword": item[1].get("keyword", ""),
@@ -576,49 +608,49 @@ def run(
                 elapsed = time.time() - t_start
                 success_count = sum(1 for r in new_results if r.get("success"))
                 _logger.info(
-                    f"进度: {i}/{len(items_to_process)} | 成功: {success_count} | 耗时: {elapsed:.1f}s"
+                    f"Progress: {i}/{len(items_to_process)} | Success: {success_count} | Elapsed: {elapsed:.1f}s"
                 )
-                # 每 50 条中间保存一次
+                # Intermediate save every 50 records
                 _save_results(
                     output_file,
                     list(existing_results.values()) + new_results,
                     items,
                 )
 
-    # 最终保存
+    # Final save
     all_results = list(existing_results.values()) + new_results
     _save_results(output_file, all_results, items)
 
     total_elapsed = time.time() - t_start
     success_count = sum(1 for r in all_results if r.get("success"))
     _logger.info(
-        f"✅ 完成！总计: {len(all_results)} | 成功: {success_count} | "
-        f"失败: {len(all_results) - success_count} | 耗时: {total_elapsed:.1f}s"
+        f"Done! Total: {len(all_results)} | Success: {success_count} | "
+        f"Failed: {len(all_results) - success_count} | Elapsed: {total_elapsed:.1f}s"
     )
-    _logger.info(f"结果已保存至: {output_file}")
+    _logger.info(f"Results saved to: {output_file}")
 
 
-# ==================== 主入口 ====================
+# ==================== Entry Point ====================
 
 def main():
-    parser = argparse.ArgumentParser(description="Query BSM-Q Rubric 生成器（三阶段流水线）")
+    parser = argparse.ArgumentParser(description="BSM-Q Rubric Generator (Three-Stage Pipeline)")
     parser.add_argument(
         "--input",
         type=str,
         default=INPUT_FILE,
-        help="输入 JSON 文件（sampled_query_ids.json 格式）",
+        help="Input JSON file (sampled_query_ids.json format)",
     )
     parser.add_argument(
         "--output",
         type=str,
         default=OUTPUT_FILE,
-        help="输出 JSON 文件路径",
+        help="Output JSON file path",
     )
     parser.add_argument(
         "--api_key",
         type=str,
         default=None,
-        help="（可选）指定单个 API Key；不传则从内置 API_KEYS 列表随机选取",
+        help="(Optional) Specify a single API key; if omitted, a random key is selected from API_KEYS.",
     )
     parser.add_argument(
         "--base_url",
@@ -630,17 +662,17 @@ def main():
         "--model",
         type=str,
         default="",
-        help="模型名称",
+        help="Model name",
     )
-    parser.add_argument("--temperature", type=float, default=0.6, help="温度参数")
-    parser.add_argument("--max_tokens", type=int, default=4096, help="最大 token 数")
-    parser.add_argument("--workers", type=int, default=8, help="并发线程数")
-    parser.add_argument("--retries", type=int, default=20, help="失败重试次数")
+    parser.add_argument("--temperature", type=float, default=0.6, help="Temperature")
+    parser.add_argument("--max_tokens", type=int, default=4096, help="Max output tokens")
+    parser.add_argument("--workers", type=int, default=8, help="Concurrent threads")
+    parser.add_argument("--retries", type=int, default=20, help="Max retry attempts on failure")
     parser.add_argument(
         "--max_samples",
         type=int,
         default=0,
-        help="最多处理多少条（0 表示全部）",
+        help="Max records to process (0 = all)",
     )
 
     args = parser.parse_args()
