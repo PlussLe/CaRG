@@ -1,102 +1,231 @@
 """
-get_dimension.py
+get_embedding.py
 ~~~~~~~~~~~~~~~~
-Extract dimension texts from dimensions_output_v2_aggregated.json.
-After removing the [Category] - prefix from dimension_name,
-concatenate with general_definition in the format "name: definition",
-and output common_dimensions and specific_dimensions for each first-level category separately.
+Read common_dimension_texts.json and specific_dimension_texts.json,
+use the local BGE-M3 model to generate dense embeddings,
+and save the results as .npz files.
+
+Output files:
+  data/common_dimension_embeddings.npz
+      - embeddings: shape (N, 1024)  float32
+      - texts: shape (N,)  str  (original text)
+
+  data/specific_dimension_embeddings.npz
+      - embeddings: shape (M, 1024)  float32
+      - texts: shape (M,)  str
+      - categories: shape (M,)  str  (first-level category)
 """
 
 import json
-import re
 import os
+import argparse
+from typing import List, Tuple
 
-# ==================== Path Configuration ====================
+import numpy as np
+import torch
+from transformers import AutoTokenizer, AutoModel
 
-INPUT_FILE = ""
-OUTPUT_DIR = ""
+# ==================== Configuration ====================
 
-# ==================== Utility Functions ====================
+DEFAULT_MODEL_PATH = (
+    
+)
+DEFAULT_DATA_DIR = (
+ 
+)
 
-_PREFIX_RE = re.compile(r"^【[^】]*】\s*-\s*")
+COMMON_INPUT = "common_dimension_texts.json"
+SPECIFIC_INPUT = "specific_dimension_texts.json"
+COMMON_OUTPUT = "common_dimension_embeddings.npz"
+SPECIFIC_OUTPUT = "specific_dimension_embeddings.npz"
+
+DEFAULT_BATCH_SIZE = 64
+DEFAULT_MAX_LENGTH = 512
 
 
-def strip_prefix(dimension_name: str) -> str:
-    """Remove the [Category] - prefix from a dimension name and return the pure dimension name."""
-    return _PREFIX_RE.sub("", dimension_name).strip()
+# ==================== Embedding Utility ====================
 
-
-def build_text(dim: dict) -> str:
+class BGEEmbedder:
     """
-    Concatenate a single dimension record into embedding input text.
-    Format: "<pure_dimension_name>: <general_definition>"
+    Generate dense embeddings using the local BGE-M3 model (CLS pooling + L2 normalization).
     """
-    name = strip_prefix(dim.get("dimension_name", ""))
-    definition = dim.get("general_definition", "").strip()
-    return f"{name}: {definition}"
+
+    def __init__(self, model_path: str, device: str = "auto", max_length: int = 512):
+        print(f"[BGEEmbedder] Loading model: {model_path}")
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
+        self.model = AutoModel.from_pretrained(model_path, dtype=torch.float16)
+
+        if device == "auto":
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        else:
+            self.device = torch.device(device)
+
+        self.model.to(self.device)
+        self.model.eval()
+        self.max_length = max_length
+        print(f"[BGEEmbedder] Using device: {self.device}")
+
+    @torch.no_grad()
+    def encode(self, texts: List[str], batch_size: int = 64) -> np.ndarray:
+        """
+        Encode a list of texts into a numpy float32 array, shape=(N, hidden_size).
+        Uses CLS token representation + L2 normalization.
+        """
+        all_embeddings = []
+        total = len(texts)
+
+        for start in range(0, total, batch_size):
+            end = min(start + batch_size, total)
+            batch = texts[start:end]
+
+            encoded = self.tokenizer(
+                batch,
+                padding=True,
+                truncation=True,
+                max_length=self.max_length,
+                return_tensors="pt",
+            )
+            encoded = {k: v.to(self.device) for k, v in encoded.items()}
+
+            outputs = self.model(**encoded)
+            # BGE-M3: take CLS token (last_hidden_state[:, 0, :])
+            cls_emb = outputs.last_hidden_state[:, 0, :]  # (B, H)
+
+            # L2 normalization
+            cls_emb = torch.nn.functional.normalize(cls_emb, p=2, dim=-1)
+
+            all_embeddings.append(cls_emb.cpu().float().numpy())
+
+            done = end
+            print(f"\r  Progress: {done}/{total} ({100*done/total:.1f}%)", end="", flush=True)
+
+        print()  # newline
+        return np.vstack(all_embeddings)  # (N, H)
 
 
-# ==================== Main Logic ====================
+# ==================== Data Loading ====================
 
-def extract_texts(input_file: str = INPUT_FILE):
-    """
-    Read the aggregated JSON and return:
-      common_texts   : list[str]           -- common dimension text list
-      specific_texts : dict[str, list[str]] -- {first-level category: text list}
-    """
-    with open(input_file, "r", encoding="utf-8") as f:
+def load_common(json_path: str) -> Tuple[List[str], None]:
+    """Load common_dimension_texts.json, return (texts, None)."""
+    with open(json_path, "r", encoding="utf-8") as f:
         data = json.load(f)
-
-    # ---------- common_dimensions ----------
-    common_texts = [
-        build_text(dim)
-        for dim in data.get("common_dimensions", [])
-    ]
-
-    # ---------- specific_dimensions ----------
-    specific_texts = {}
-    for cate, dims in data.get("specific_dimensions", {}).items():
-        specific_texts[cate] = [build_text(dim) for dim in dims]
-
-    return common_texts, specific_texts
+    assert isinstance(data, list), "common_dimension_texts.json should be a list format"
+    texts = [str(item).strip() for item in data if str(item).strip()]
+    print(f"[common] Loaded {len(texts)} dimension texts")
+    return texts
 
 
-def save_texts(common_texts, specific_texts, output_dir: str = OUTPUT_DIR):
+def load_specific(json_path: str) -> Tuple[List[str], List[str]]:
     """
-    Save the extracted results as JSON files:
-      - common_dimension_texts.json
-      - specific_dimension_texts.json
+    Load specific_dimension_texts.json, return (texts, categories).
+    JSON structure: {category: [text, ...], ...}
     """
-    os.makedirs(output_dir, exist_ok=True)
+    with open(json_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    assert isinstance(data, dict), "specific_dimension_texts.json should be a dict format"
 
-    common_path = os.path.join(output_dir, "common_dimension_texts.json")
-    with open(common_path, "w", encoding="utf-8") as f:
-        json.dump(common_texts, f, ensure_ascii=False, indent=2)
-    print(f"[common] Total {len(common_texts)} entries, saved to: {common_path}")
+    texts, categories = [], []
+    for cate, items in data.items():
+        for item in items:
+            t = str(item).strip()
+            if t:
+                texts.append(t)
+                categories.append(cate)
 
-    specific_path = os.path.join(output_dir, "specific_dimension_texts.json")
-    with open(specific_path, "w", encoding="utf-8") as f:
-        json.dump(specific_texts, f, ensure_ascii=False, indent=2)
-    total_specific = sum(len(v) for v in specific_texts.values())
-    print(f"[specific] Total {total_specific} entries / {len(specific_texts)} categories, saved to: {specific_path}")
+    print(f"[specific] Loaded {len(texts)} dimension texts across {len(data)} categories")
+    return texts, categories
+
+
+# ==================== Main Pipeline ====================
+
+def run(
+    model_path: str = DEFAULT_MODEL_PATH,
+    data_dir: str = DEFAULT_DATA_DIR,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    max_length: int = DEFAULT_MAX_LENGTH,
+    device: str = "auto",
+):
+    os.makedirs(data_dir, exist_ok=True)
+
+    embedder = BGEEmbedder(model_path=model_path, device=device, max_length=max_length)
+
+    # ---------- common ----------
+    common_json = os.path.join(data_dir, COMMON_INPUT)
+    common_out = os.path.join(data_dir, COMMON_OUTPUT)
+
+    print(f"\n===== Processing common_dimension_texts =====")
+    common_texts = load_common(common_json)
+    print(f"  Starting encoding, batch_size={batch_size}...")
+    common_embs = embedder.encode(common_texts, batch_size=batch_size)
+    np.savez_compressed(
+        common_out,
+        embeddings=common_embs,
+        texts=np.array(common_texts, dtype=object),
+    )
+    print(f"  Saved: {common_out}  shape={common_embs.shape}")
+
+    # ---------- specific ----------
+    specific_json = os.path.join(data_dir, SPECIFIC_INPUT)
+    specific_out = os.path.join(data_dir, SPECIFIC_OUTPUT)
+
+    print(f"\n===== Processing specific_dimension_texts =====")
+    specific_texts, specific_cats = load_specific(specific_json)
+    print(f"  Starting encoding, batch_size={batch_size}...")
+    specific_embs = embedder.encode(specific_texts, batch_size=batch_size)
+    np.savez_compressed(
+        specific_out,
+        embeddings=specific_embs,
+        texts=np.array(specific_texts, dtype=object),
+        categories=np.array(specific_cats, dtype=object),
+    )
+    print(f"  Saved: {specific_out}  shape={specific_embs.shape}")
+
+    print("\n===== All done =====")
+    print(f"  common  embeddings : {common_out}")
+    print(f"  specific embeddings: {specific_out}")
 
 
 def main():
-    print(f"Reading: {INPUT_FILE}")
-    common_texts, specific_texts = extract_texts()
+    parser = argparse.ArgumentParser(description="BGE-M3 Dimension Text Embedding Generator")
+    parser.add_argument(
+        "--model_path",
+        type=str,
+        default=DEFAULT_MODEL_PATH,
+        help="Local path to the BGE-M3 model",
+    )
+    parser.add_argument(
+        "--data_dir",
+        type=str,
+        default=DEFAULT_DATA_DIR,
+        help="Data directory containing input JSON files; output will also be written here",
+    )
+    parser.add_argument(
+        "--batch_size",
+        type=int,
+        default=DEFAULT_BATCH_SIZE,
+        help="Number of texts per encoding batch (default: 64)",
+    )
+    parser.add_argument(
+        "--max_length",
+        type=int,
+        default=DEFAULT_MAX_LENGTH,
+        help="Tokenizer maximum truncation length (default: 512)",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        help="Specify device, e.g. cuda / cpu / cuda:1; default: auto",
+    )
+    args = parser.parse_args()
 
-    # Print first 3 examples
-    print("\n--- common_dimensions sample ---")
-    for t in common_texts[:3]:
-        print(" ", t[:100])
-
-    print("\n--- specific_dimensions sample (first 3 of first category) ---")
-    first_cate = next(iter(specific_texts), None)
-    if first_cate:
-        for t in specific_texts[first_cate][:3]:
-            print(" ", t[:100])
-
-    save_texts(common_texts, specific_texts)
+    run(
+        model_path=args.model_path,
+        data_dir=args.data_dir,
+        batch_size=args.batch_size,
+        max_length=args.max_length,
+        device=args.device,
+    )
 
 
 if __name__ == "__main__":
