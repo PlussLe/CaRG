@@ -1,8 +1,8 @@
 """
 build_data.py
-根据 query 调用大模型，生成结构化的「评估维度（Dimensions）」。
+Call LLM based on queries to generate structured "Evaluation Dimensions".
 
-用法:
+Usage:
     python build_data.py \
         --input  data/sampled_query_ids.json \
         --output data/dimensions_output.json \
@@ -24,7 +24,7 @@ from openai import OpenAI
 
 from prompt import get_prompt, SUPPORTED_VERSIONS
 
-# ==================== API Key 池 ====================
+# ==================== API Key Pool ====================
 
 _env_keys = [
     k.strip()
@@ -37,7 +37,7 @@ API_KEYS = _env_keys or [
 
 
 def pick_api_key() -> str:
-    """从 API_KEYS 列表中随机取一个 key 返回。"""
+    """Randomly pick one key from the API_KEYS list."""
     return random.choice(API_KEYS)
 
 logging.basicConfig(
@@ -47,10 +47,10 @@ logging.basicConfig(
 _logger = logging.getLogger(__name__)
 
 
-# ==================== LLM 调用封装 ====================
+# ==================== LLM Call Wrapper ====================
 
 class DimensionGenerator:
-    """调用大模型生成评估维度"""
+    """Call LLM to generate evaluation dimensions"""
 
     def __init__(
         self,
@@ -70,16 +70,16 @@ class DimensionGenerator:
 
     def generate(self, query: str, first_cate: str = "") -> dict | None:
         """
-        对单条 query 生成评估维度。
-        返回解析后的 dict，或 None（失败）。
+        Generate evaluation dimensions for a single query.
+        Returns parsed dict, or None on failure.
         """
         user_content = self.prompt_cfg.user_template.format(
-            first_cate=first_cate or "未知", query=query
+            first_cate=first_cate or "unknown", query=query
         )
 
         for attempt in range(1, self.retries + 1):
             try:
-                # 每次请求随机选取一个 API Key，分散并发压力
+                # Randomly pick an API key for each request to distribute concurrency pressure
                 api_key = pick_api_key()
                 client = OpenAI(api_key=api_key, base_url=self.base_url)
                 response = client.chat.completions.create(
@@ -95,27 +95,27 @@ class DimensionGenerator:
                 result = self._safe_extract_json(raw)
                 if result:
                     return result
-                _logger.warning(f"[第{attempt}次] 解析JSON失败，原始内容: {raw[:200]}")
+                _logger.warning(f"[Attempt {attempt}] JSON parse failed, raw content: {raw[:200]}")
             except Exception as e:
-                _logger.warning(f"[第{attempt}/{self.retries}次] 调用失败: {e}")
+                _logger.warning(f"[Attempt {attempt}/{self.retries}] Call failed: {e}")
                 if attempt < self.retries:
                     time.sleep(5)
 
-        _logger.error(f"❌ query='{query[:30]}' 彻底失败，已放弃")
+        _logger.error(f"❌ query='{query[:30]}' totally failed, giving up")
         return None
 
     @staticmethod
     def _safe_extract_json(text: str) -> dict | None:
-        """从模型输出中安全提取 JSON 对象"""
+        """Safely extract JSON object from model output"""
         text = text.strip()
-        # 去除可能的 markdown 代码块标记
+        # Remove possible markdown code block markers
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
         text = text.strip()
         try:
             return json.loads(text)
         except json.JSONDecodeError:
-            # 尝试提取 {...} 部分
+            # Try to extract {...} part
             match = re.search(r"\{.*\}", text, re.DOTALL)
             if match:
                 try:
@@ -125,12 +125,12 @@ class DimensionGenerator:
         return None
 
 
-# ==================== 并发处理 ====================
+# ==================== Concurrent Processing ====================
 
 def process_single(item: tuple[str, dict], generator: DimensionGenerator) -> dict:
     """
-    处理单条记录。
-    item: (query_id, info_dict)  info_dict 含 keyword / first_cate / second_cate / third_cate
+    Process a single record.
+    item: (query_id, info_dict)  info_dict contains keyword / first_cate / second_cate / third_cate
     """
     query_id, info = item
     keyword = info.get("keyword", "")
@@ -151,8 +151,8 @@ def process_single(item: tuple[str, dict], generator: DimensionGenerator) -> dic
 
 def _build_output_path(output_file: str, prompt_version: str) -> str:
     """
-    在输出路径末尾（扩展名之前）插入版本号。
-    例如: data/dimensions_output.json + v1 -> data/dimensions_output_v1.json
+    Insert version number before the file extension in the output path.
+    Example: data/dimensions_output.json + v1 -> data/dimensions_output_v1.json
     """
     base, ext = os.path.splitext(output_file)
     return f"{base}_{prompt_version}{ext}"
@@ -170,20 +170,20 @@ def run(
     max_samples: int = 0,
     prompt_version: str = "v1",
 ):
-    # 根据版本号构造实际输出路径
+    # Build actual output path based on version
     versioned_output = _build_output_path(output_file, prompt_version)
-    _logger.info(f"Prompt 版本: {prompt_version}")
-    _logger.info(f"输出路径: {versioned_output}")
+    _logger.info(f"Prompt version: {prompt_version}")
+    _logger.info(f"Output path: {versioned_output}")
 
-    # 加载数据
-    _logger.info(f"加载数据: {input_file}")
+    # Load data
+    _logger.info(f"Loading data: {input_file}")
     with open(input_file, "r", encoding="utf-8") as f:
         data: dict = json.load(f)
 
     items = list(data.items())
     if max_samples > 0:
         items = items[:max_samples]
-    _logger.info(f"共 {len(items)} 条待处理")
+    _logger.info(f"Total {len(items)} records to process")
 
     generator = DimensionGenerator(
         base_url=base_url,
@@ -209,7 +209,7 @@ def run(
                 results.append(res)
             except Exception as e:
                 item = future_to_item[future]
-                _logger.error(f"❌ query_id={item[0]} 处理异常: {e}")
+                _logger.error(f"❌ query_id={item[0]} processing error: {e}")
                 results.append({
                     "query_id": item[0],
                     "keyword": item[1].get("keyword", ""),
@@ -222,45 +222,45 @@ def run(
                 elapsed = time.time() - t_start
                 success_count = sum(1 for r in results if r.get("success"))
                 _logger.info(
-                    f"进度: {i}/{len(items)} | 成功: {success_count} | 耗时: {elapsed:.1f}s"
+                    f"Progress: {i}/{len(items)} | Success: {success_count} | Elapsed: {elapsed:.1f}s"
                 )
 
-    # 保存原始逐条结果
+    # Save raw per-record results
     with open(versioned_output, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
 
     total_elapsed = time.time() - t_start
     success_count = sum(1 for r in results if r.get("success"))
     _logger.info(
-        f"✅ 完成！总计: {len(results)} | 成功: {success_count} | 失败: {len(results) - success_count} | 耗时: {total_elapsed:.1f}s"
+        f"✅ Done! Total: {len(results)} | Success: {success_count} | Failed: {len(results) - success_count} | Elapsed: {total_elapsed:.1f}s"
     )
-    _logger.info(f"原始结果已保存至: {versioned_output}")
+    _logger.info(f"Raw results saved to: {versioned_output}")
 
-    # ---- 聚合处理 ----
+    # ---- Aggregate processing ----
     aggregated = _aggregate_results(results)
     agg_file = versioned_output.replace(".json", "_aggregated.json")
     with open(agg_file, "w", encoding="utf-8") as f:
         json.dump(aggregated, f, ensure_ascii=False, indent=2)
-    _logger.info(f"聚合结果已保存至: {agg_file}")
+    _logger.info(f"Aggregated results saved to: {agg_file}")
 
 
 def _aggregate_results(results: list) -> dict:
     """
-    对所有模型返回结果做聚合：
-    - common_dimensions: 所有条目的通用维度去重汇总（按 dimension_name 去重）
-    - specific_dimensions: 按一级类目分组，每个类目下的专属维度去重汇总
+    Aggregate all model results:
+    - common_dimensions: deduplicated common dimensions across all records (by dimension_name)
+    - specific_dimensions: grouped by first-level category, deduplicated per category
 
-    返回结构：
+    Return structure:
     {
       "common_dimensions": [ {dimension_name, user_expectation, good_case, bad_case}, ... ],
       "specific_dimensions": {
-        "美食": [ {dimension_name, user_expectation, good_case, bad_case}, ... ],
-        "丽人": [ ... ],
+        "Food": [ {dimension_name, user_expectation, good_case, bad_case}, ... ],
+        "Beauty": [ ... ],
         ...
       }
     }
     """
-    # 用 dict 去重（以 dimension_name 为 key，保留第一次出现的完整字段）
+    # Use dict for deduplication (key = dimension_name, keep first occurrence)
     common_seen: dict[str, dict] = {}
     specific_seen: dict[str, dict[str, dict]] = {}  # first_cate -> {dim_name -> dim_dict}
 
@@ -269,15 +269,15 @@ def _aggregate_results(results: list) -> dict:
             continue
 
         dims = record["dimensions"]
-        first_cate = record.get("first_cate", "未知")
+        first_cate = record.get("first_cate", "unknown")
 
-        # 聚合 common_dimensions
+        # Aggregate common_dimensions
         for dim in dims.get("common_dimensions", []):
             name = dim.get("dimension_name", "").strip()
             if name and name not in common_seen:
                 common_seen[name] = dim
 
-        # 聚合 specific_dimensions（按一级类目分组）
+        # Aggregate specific_dimensions (grouped by first-level category)
         if first_cate not in specific_seen:
             specific_seen[first_cate] = {}
         for dim in dims.get("specific_dimensions", []):
@@ -285,7 +285,7 @@ def _aggregate_results(results: list) -> dict:
             if name and name not in specific_seen[first_cate]:
                 specific_seen[first_cate][name] = dim
 
-    # 转为列表格式
+    # Convert to list format
     aggregated = {
         "common_dimensions": list(common_seen.values()),
         "specific_dimensions": {
@@ -296,27 +296,27 @@ def _aggregate_results(results: list) -> dict:
     return aggregated
 
 
-# ==================== 主入口 ====================
+# ==================== Main Entry ====================
 
 def main():
-    parser = argparse.ArgumentParser(description=" Query 评估维度生成器")
+    parser = argparse.ArgumentParser(description="Query Evaluation Dimension Generator")
     parser.add_argument(
         "--input",
         type=str,
         default="",
-        help="输入 JSON 文件（sampled_query_ids.json 格式）",
+        help="Input JSON file (sampled_query_ids.json format)",
     )
     parser.add_argument(
         "--output",
         type=str,
         default="",
-        help="输出 JSON 文件路径（版本号会自动追加到文件名末尾）",
+        help="Output JSON file path (version number will be appended automatically)",
     )
     parser.add_argument(
         "--api_key",
         type=str,
         default=None,
-        help="（可选）指定单个 API Key；不传则从内置 API_KEYS 列表随机选取",
+        help="(Optional) Specify a single API Key; if not provided, randomly selected from API_KEYS list",
     )
     parser.add_argument(
         "--base_url",
@@ -328,29 +328,29 @@ def main():
         "--model",
         type=str,
         default="",
-        help="模型名称",
+        help="Model name",
     )
-    parser.add_argument("--temperature", type=float, default=0.6, help="温度参数")
-    parser.add_argument("--max_tokens", type=int, default=4096, help="最大 token 数")
-    parser.add_argument("--workers", type=int, default=8, help="并发线程数")
-    parser.add_argument("--retries", type=int, default=3, help="失败重试次数")
+    parser.add_argument("--temperature", type=float, default=0.6, help="Temperature parameter")
+    parser.add_argument("--max_tokens", type=int, default=4096, help="Maximum token count")
+    parser.add_argument("--workers", type=int, default=8, help="Number of concurrent threads")
+    parser.add_argument("--retries", type=int, default=3, help="Retry count on failure")
     parser.add_argument(
         "--max_samples",
         type=int,
         default=0,
-        help="最多处理多少条（0 表示全部）",
+        help="Maximum number of records to process (0 means all)",
     )
     parser.add_argument(
         "--prompt_version",
         type=str,
         default="v1",
         choices=SUPPORTED_VERSIONS,
-        help=f"Prompt 版本，可选: {SUPPORTED_VERSIONS}",
+        help=f"Prompt version, options: {SUPPORTED_VERSIONS}",
     )
 
     args = parser.parse_args()
 
-    # 如果命令行传入了单个 key，则覆盖 API_KEYS 列表
+    # If a single key is passed via command line, override the API_KEYS list
     if args.api_key:
         global API_KEYS
         API_KEYS = [args.api_key]
