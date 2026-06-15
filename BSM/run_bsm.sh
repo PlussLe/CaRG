@@ -1,46 +1,47 @@
 #!/bin/bash
 # =============================================================================
-# run_bsmq.sh — BSM-Q Rubric 生成脚本（多模型串行）
+# run_bsmq.sh — BSM-Q Rubric generation script (multi-model sequential)
 # =============================================================================
-# 用法:
+# Usage:
 #   bash run_bsmq.sh
 #
-# 每个模型会独立跑一遍，输出文件后缀为 _${model}.json，例如：
+# Each model runs independently; output files are suffixed with _${model}.json,
+# for example:
 #   output/rubric_output_bsmq_gpt-4.1.json
 #   output/rubric_output_bsmq_deepseek-v4-flash.json
 # =============================================================================
 
-# ── 激活 conda 环境 ──────────────────────────────────────────────────────────
+# ── Activate conda environment ───────────────────────────────────────────────
 source activate 
 
-# ── 路径配置 ─────────────────────────────────────────────────────────────────
+# ── Path configuration ───────────────────────────────────────────────────────
 SCRIPT_DIR=""
 OUTPUT_DIR=""
 INPUT_FILE=""
 
-# ── 公共参数 ─────────────────────────────────────────────────────────────────
+# ── Common parameters ────────────────────────────────────────────────────────
 WORKERS=8
 RETRIES=20
-MAX_SAMPLES=0        # 0 = 全部
+MAX_SAMPLES=0        # 0 = all records
 TEMPERATURE=0.6
 MAX_TOKENS=4096
 
-# ── 模型列表（串行依次执行） ──────────────────────────────────────────────────
+# ── Model list (executed sequentially) ──────────────────────────────────────
 MODELS=(
 )
 
-# ── 确保输出目录存在 ──────────────────────────────────────────────────────────
+# ── Ensure output directory exists ───────────────────────────────────────────
 mkdir -p "${OUTPUT_DIR}"
 
-# ── 串行跑每个模型 ────────────────────────────────────────────────────────────
+# ── Run each model sequentially ─────────────────────────────────────────────
 for MODEL in "${MODELS[@]}"; do
     OUTPUT_FILE="${OUTPUT_DIR}/rubric_output_bsmq_${MODEL}.json"
 
     echo "============================================================"
-    echo "  模型: ${MODEL}"
-    echo "  输入: ${INPUT_FILE}"
-    echo "  输出: ${OUTPUT_FILE}"
-    echo "  开始时间: $(date '+%Y-%m-%d %H:%M:%S')"
+    echo "  Model  : ${MODEL}"
+    echo "  Input  : ${INPUT_FILE}"
+    echo "  Output : ${OUTPUT_FILE}"
+    echo "  Start  : $(date '+%Y-%m-%d %H:%M:%S')"
     echo "============================================================"
 
     python "${SCRIPT_DIR}/rubric_generation.py" \
@@ -55,12 +56,12 @@ for MODEL in "${MODELS[@]}"; do
 
     EXIT_CODE=$?
     if [ ${EXIT_CODE} -ne 0 ]; then
-        echo "❌ 模型 ${MODEL} 运行失败（exit code: ${EXIT_CODE}），跳过后续模型"
+        echo "Model ${MODEL} failed (exit code: ${EXIT_CODE}), skipping remaining models."
         exit ${EXIT_CODE}
     fi
 
-    echo "✅ 模型 ${MODEL} 完成，输出: ${OUTPUT_FILE}"
+    echo "Model ${MODEL} finished. Output: ${OUTPUT_FILE}"
     echo ""
 done
 
-echo "🎉 所有模型均已完成！"
+echo "All models completed!"
