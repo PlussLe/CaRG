@@ -1,69 +1,69 @@
 # From Historical Queries to Actionable Rubrics: Category-Aware Rubric Generation for Local-Life Search
 
-本项目为论文 **"From Historical Queries to Actionable Rubrics: Category-Aware Rubric Generation for Local-Life Search"** 的代码仓库。
+This repository contains the code for the paper **"From Historical Queries to Actionable Rubrics: Category-Aware Rubric Generation for Local-Life Search"**.
 
-该项目利用 query 的类目信息生成 rubric candidate pool，从而辅助 target query 的 rubric 生成。
+The project leverages the category information of queries to generate a rubric candidate pool, which in turn assists with rubric generation for target queries.
 
-> **注意**：由于隐私原因，本项目使用的数据与 output 并不公开，已去除 API Key 以及涉及隐私的内容等，框架以及 prompt 等保留供复现使用。此外，由于隐私问题，在 prompt 中使用 `--` 与 `<模型回答说明>` 来隐去对应的平台名称与平台内部模型回答说明。
+> **Note**: Due to privacy concerns, the data and outputs used in this project are not publicly available. API keys and other privacy-sensitive content have been removed. The framework, prompts, and other components are retained for reproducibility purposes. Additionally, due to privacy constraints, `--` and `<model_response_description>` are used within prompts to mask the corresponding platform name and internal model response description.
 
 ---
 
-## CaRG 两阶段流程
+## CaRG Two-Stage Pipeline
 
-### 第一阶段：构建通用与类目专属评估维度候选池
+### Stage 1: Building General and Category-Specific Evaluation Dimension Candidate Pools
 
 > Construction of general and category-specific evaluation dimension candidate pools from historical query data
 
-- 从 5w+ 数据中抽取 **3177** 条作为代表
-- 利用 LLM 为该 3177 条 query 生成**通用 rubric** 与**特定类目的 rubric**
-- 使用 `bge-m3` 进行 embedding，并进一步聚类得到初步的 pool
-- 再进一步调用**两轮 LLM** 进行去重、合并等，得到最终的**通用 rubric pool** 与**特定类目的 rubric pool**
+- Sample **3,177** items as representatives from 50,000+ data entries
+- Use LLM to generate **general rubrics** and **category-specific rubrics** for these 3,177 queries
+- Use `bge-m3` for embedding, then perform clustering to obtain a preliminary pool
+- Further invoke **two rounds of LLM** for deduplication and merging, yielding the final **general rubric pool** and **category-specific rubric pool**
 
-### 第二阶段：基于候选池为目标 Query 生成 Rubric
+### Stage 2: Rubric Generation for Target Queries Based on the Candidate Pool
 
 > Candidate-pool-augmented rubric generation for a target query
 
-- 线上给定一个 query 后，首先检索**通用 rubric pool** 和该 query 对应的**类目 rubric pool**
-- 让 LLM 在进行需求、场景等分析后，从候选池中**选择、改写与扩展** rubric，得到针对该 query 的最终 rubric
+- Given a query at inference time, first retrieve from the **general rubric pool** and the **category rubric pool** corresponding to the query's category
+- Have the LLM analyze the intent and scenario, then **select, rewrite, and extend** rubrics from the candidate pool to produce the final rubric for the given query
 
 ---
 
-## Baseline 说明
+## Baseline Description
 
-**BSM、Qworld 与 TICK** 为论文中对应 baseline 的实现。
+**BSM, Qworld, and TICK** are implementations of the corresponding baselines described in the paper.
 
-| 目录/文件 | 说明 |
+| Directory / File | Description |
 |---|---|
-| `rubric_generation` | 实验一的代码 |
-| `*_diff.py`（后缀加 diff） | 实验二的代码 |
-| `score_*.py` | 实验二中对两个模型回答打分的代码 |
-| `compare.py`（各目录下） | 若目录下有则实验一使用该目录下的代码；若无，则实验一中 pairwise 的代码使用 **CaRG 下的 `compare_rubric.py`** |
-| `con_compute.py` | 所有实验二的计算指标代码 |
+| `rubric_generation` | Code for Experiment 1 |
+| `*_diff.py` (suffix `diff`) | Code for Experiment 2 |
+| `score_*.py` | Code for scoring two model responses in Experiment 2 |
+| `compare.py` (in each directory) | If present in a directory, Experiment 1 uses that directory's code; otherwise, the pairwise comparison code for Experiment 1 uses **`compare_rubric.py` under CaRG** |
+| `con_compute.py` | Metrics computation code for all Experiment 2 runs |
 
 ---
 
 ## Direct-Rubric
 
-| 文件 | 说明 |
+| File | Description |
 |---|---|
-| `generate_rubric.py` | Direct-Rubric 实验一 |
-| `generate_rubric_diff.py` | Direct-Rubric 实验二 |
+| `generate_rubric.py` | Direct-Rubric Experiment 1 |
+| `generate_rubric_diff.py` | Direct-Rubric Experiment 2 |
 
 ---
 
-## CaRG 关键调用代码
+## CaRG Key Code Files
 
-| 文件 | 说明 |
+| File | Description |
 |---|---|
-| `build_data.py` | 针对 3177 条数据进行 LLM 调用 |
-| `get_embedding.py` | 使用 `bge-m3` 进行 embedding |
-| `cluster_dimensions.py` | 对 embedding 结果进行聚类 |
-| `clear_main_dimension.py` | 使用两轮 LLM 构建最终的 candidate pool |
-| `filter_600.py` | 随机构造实验一的 600 条数据 |
-| `generate_rubric_idea_v2.py` | CaRG 实验一代码 |
-| `generate_rubric_idea_diff.py` | CaRG 实验二代码 |
-| `con_compute.py` | 实验二计算指标文件 |
+| `build_data.py` | LLM invocation for the 3,177 data items |
+| `get_embedding.py` | Embedding using `bge-m3` |
+| `cluster_dimensions.py` | Clustering the embedding results |
+| `clear_main_dimension.py` | Building the final candidate pool with two rounds of LLM |
+| `filter_600.py` | Randomly constructing the 600 data items for Experiment 1 |
+| `generate_rubric_idea_v2.py` | CaRG Experiment 1 code |
+| `generate_rubric_idea_diff.py` | CaRG Experiment 2 code |
+| `con_compute.py` | Metrics computation file for Experiment 2 |
 
 ---
 
-具体各 py 文件的实现逻辑详见代码注释。carg实验二打分结果代码与各baseline一致，即score_*.py
+For detailed implementation logic of each Python file, refer to the inline code comments.
