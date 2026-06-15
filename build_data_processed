@@ -1,17 +1,18 @@
 """
 build_data_processed.py
 ~~~~~~~~~~~~~~~~~~~~~~~
-针对 sampled_query_ids.json 中的每条 query，调用大模型分析其最相关的维度池，
-输出结构化的「维度关注点分析」结果。
+For each query in sampled_query_ids.json, call the LLM to analyze its
+most relevant dimensions from the dimension pool and output structured
+"Dimension Concern Analysis" results.
 
-维度候选池：
-  - 通用维度：data/common_cluster_main_round_2.json  (list of {standard_name, standard_definition})
-  - 类目专属：data/specific_cluster_main_round_2.json (dict[cate, list of {standard_name, standard_definition}])
+Dimension candidate pools:
+  - Common dimensions:  data/common_cluster_main_round_2.json  (list of {standard_name, standard_definition})
+  - Category-specific:  data/specific_cluster_main_round_2.json (dict[cate, list of {standard_name, standard_definition}])
 
-输出：
+Output:
   data/concern_analysis_output.json
 
-用法:
+Usage:
     python build_data_processed.py
     python build_data_processed.py --workers 8 --max_samples 100
 """
@@ -27,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from openai import OpenAI
 
-# ==================== 日志 ====================
+# ==================== Logging ====================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,7 +36,7 @@ logging.basicConfig(
 )
 _logger = logging.getLogger(__name__)
 
-# ==================== 常量路径 ====================
+# ==================== Constant Paths ====================
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -47,7 +48,7 @@ OUTPUT_FILE = os.path.join(OUTPUT_DIR, "concern_analysis_output.json")
 COMMON_POOL_FILE = os.path.join(DATA_DIR, "common_cluster_main_round_2.json")
 SPECIFIC_POOL_FILE = os.path.join(DATA_DIR, "specific_cluster_main_round_2.json")
 
-# ==================== API Key 池 ====================
+# ==================== API Key Pool ====================
 
 _env_keys = [
     k.strip()
@@ -60,80 +61,80 @@ API_KEYS = _env_keys or [
 
 
 def pick_api_key() -> str:
-    """从 API_KEYS 列表中随机取一个 key 返回。"""
+    """Randomly pick one key from the API_KEYS list."""
     return random.choice(API_KEYS)
 
 
 # ==================== Prompt ====================
 
-SYSTEM_PROMPT = """你是一位资深的本地生活（--）消费者行为学分析师与业务专家。你的核心任务是深度剖析用户的搜索词（Query），从全局维度字典中挑选最匹配的维度，并挖掘用户在该维度下最真实的线下消费痛点与信息诉求。"""
+SYSTEM_PROMPT = """You are a senior consumer behavior analyst and business expert specializing in local lifestyle services. Your core task is to deeply analyze user search queries (Queries), select the most matching dimensions from the global dimension dictionary, and uncover the user's most genuine offline consumption pain points and information needs under each dimension."""
 
 USER_TEMPLATE = """\
 # Role
-你是一位资深的本地生活（--）消费者行为学分析师与业务专家。面对海量且长尾的用户 Query，你需要洞察用户背后的真实消费心理、线下交易潜规则以及特定品类的“暗知识”。
-你的分析将作为“黄金辅助信息”，帮助下游团队精准把握该 Query 的核心评估重心。
+You are a senior consumer behavior analyst and business expert specializing in local lifestyle services. Facing a massive long-tail of user Queries, you need to understand the true consumption psychology, offline transaction rules, and category-specific "tacit knowledge" behind each query.
+Your analysis will serve as "golden auxiliary information" to help downstream teams precisely grasp the core evaluation focus of each Query.
 
 # Task
-1. **深度意图解构**：拆解 Query 的显式需求、隐式需求与消费场景。
-2. **精准挑选维度**：
-   - 从【通用维度候选池】中，严格挑选出最符合该 Query 意图的 **10个** 维度。
-   - 从【类目专属维度候选池】中，严格挑选出最符合该 Query 意图的 **5个** 维度（若不足5个则全量挑选）。
-3. **撰写关注点剖析（核心！）**：针对挑选出的每一个维度，结合当前 Query 的具体语境，深度剖析用户在这个维度上的心理诉求、线下避坑指南以及对特定品类的期望。
+1. **Deep Intent Deconstruction**: Break down the Query's explicit needs, implicit needs, and consumption scenarios.
+2. **Precise Dimension Selection**:
+   - From the [Common Dimension Candidate Pool], strictly select the **10** dimensions most aligned with this Query's intent.
+   - From the [Category-Specific Dimension Candidate Pool], strictly select the **5** dimensions most aligned with this Query's intent (select all if fewer than 5 available).
+3. **Write Concern Analysis (Core!)**: For each selected dimension, combined with the specific context of the current Query, deeply analyze the user's psychological needs in this dimension, offline pitfall avoidance guide, and expectations for the specific category.
 
-# ⚠️ 分析与剖析准则 (Methodological Guidelines)
+# Analysis Guidelines
 
-【准则一：绝对忠于候选池】
-- 挑选的 `dimension_name` 必须与候选池中提供的名称**一字不差**！严禁自行编造。
+[Guideline 1: Strictly Adhere to Candidate Pools]
+- The selected `dimension_name` must match the name provided in the candidate pool **exactly**! No fabrication allowed.
 
-【准则二：聚焦“信息价值”，剥离“产品交互”与“上帝视角”】
-- 你的剖析必须聚焦于用户渴望获取的**【客观内容与信息】**，而非用户渴望使用的【App 功能】或无法预知的【实时物理状态】。
-- ❌ 错误示范（交互/实时诉求）：用户怕排队，需要一键排号功能；用户想看地图卡片；用户想知道现在店里有没有空位。
-- ✅ 正确示范（信息/决策诉求）：用户怕排队，极其关注该门店常规的高峰期时段提示或排队常态预警；用户关注具体的文字寻址指引（如商场几楼、靠近哪个地铁口）；用户关注该店是否具备真实的官方品牌授权以防山寨。
+[Guideline 2: Focus on "Information Value", Strip Out "Product Interaction" and "God's Eye View"]
+- Your analysis must focus on the **[objective content and information]** users want to obtain, NOT on [App features] or [real-time physical states] that cannot be known in advance.
+- Wrong examples (interaction/real-time needs): Users fear queuing and need a one-click queue number feature; users want to see map cards; users want to know if there are empty seats right now.
+- Correct examples (information/decision needs): Users fear queuing and are extremely concerned about the store's regular peak-hour tips or typical queue warnings; users care about specific text navigation instructions (e.g., which floor of the mall, near which subway exit); users care about whether the store has genuine official brand authorization to avoid counterfeits.
 
-【准则三：深度挖掘 O2O 线下“暗知识”】
-- 鼓励调动你的本地生活业务常识，写出极具针对性的痛点。例如：
-  - **实体防伪与底层纠错**：当 Query 包含易错字、同音词、别名或缩写时，用户极其渴望系统能准确识别其真实意图并进行智能纠错，极度害怕被字面生硬匹配误导至山寨店或无关商户。
-  - **地域属性与正宗性心智**：当搜索特定地域的特色品类或老字号时，用户核心关注的是其传统风味、核心技艺或原始体验是否得到保留，极度排斥被异地严重改良或工业化流水线生产的“伪特产”。
-  - **品类专属交易潜规则**：针对特定垂直品类（如某些按斤称重的餐饮、丽人美发、休闲娱乐等），用户往往对“隐形消费”、“缺斤少两”或“过度推销”有极强的防备心理，极其关注计价透明度与履约真实性。
+[Guideline 3: Deep Excavation of O2O Offline "Tacit Knowledge"]
+- Draw on your local lifestyle business expertise to write highly targeted pain points. For example:
+  - **Entity Authentication & Error Correction**: When a Query contains misspellings, homophones, aliases, or abbreviations, users urgently want the system to correctly identify their true intent and perform intelligent correction, fearing being misled by literal matching to fake stores or irrelevant merchants.
+  - **Regional Attributes & Authenticity Mindset**: When searching for regionally characteristic categories or time-honored brands, users' core concern is whether the traditional flavor, core craftsmanship, or original experience is preserved, strongly rejecting products that have been heavily adapted for other regions or industrially mass-produced.
+  - **Category-Specific Transaction Rules**: For certain vertical categories (e.g., some by-weight dining, beauty salons, leisure entertainment), users often have strong defensiveness against "hidden charges", "short weight", or "over-promotion", and are extremely concerned about pricing transparency and fulfillment authenticity.
 
-# Output Format (严格输出 JSON，不要输出任何 Markdown 标记或多余文字)
+# Output Format (Strictly output JSON, no Markdown markup or extra text)
 {{
   "intent_analysis": {{
-    "explicit_intent": "字面明确表达的需求",
-    "implicit_intent": "推演出的深层需求",
-    "consumption_scenario": "推测的消费场景"
+    "explicit_intent": "Needs explicitly expressed in the query",
+    "implicit_intent": "Deep needs inferred from the query",
+    "consumption_scenario": "Inferred consumption scenario"
   }},
   "concern_analysis": {{
     "common_dimensions": [
       {{
-        "dimension_name": "【通用】 - 必须是候选池中的原名",
-        "concern_reason": "【紧扣Query】在这个具体语境下，用户为什么极度关注这个维度？他怕踩什么线下坑？期待获取什么关键决策信息？"
+        "dimension_name": "Must be the exact name from the candidate pool",
+        "concern_reason": "[Tied to Query] In this specific context, why is the user extremely concerned about this dimension? What offline pitfalls are they afraid of? What key decision information do they expect to obtain?"
       }}
     ],
     "specific_dimensions": [
       {{
-        "dimension_name": "【{category}】 - 必须是候选池中的原名",
-        "concern_reason": "【紧扣Query】在这个具体语境下，用户为什么极度关注这个维度？他怕踩什么线下坑？期待获取什么关键决策信息？"
+        "dimension_name": "Must be the exact name from the candidate pool",
+        "concern_reason": "[Tied to Query] In this specific context, why is the user extremely concerned about this dimension? What offline pitfalls are they afraid of? What key decision information do they expect to obtain?"
       }}
     ]
   }}
 }}
 
 # Input
-用户Query：【{query}】
-所属类目：【{category}】
-【通用维度候选池】：\n{common_pool_json}
-【类目专属维度候选池】：\n{specific_pool_json}"""
+User Query: [{query}]
+Category: [{category}]
+[Common Dimension Candidate Pool]: \n{common_pool_json}
+[Category-Specific Dimension Candidate Pool]: \n{specific_pool_json}"""
 
 
-# ==================== 维度池加载 ====================
+# ==================== Dimension Pool Loading ====================
 
 def load_dimension_pools(
     common_pool_file: str = COMMON_POOL_FILE,
     specific_pool_file: str = SPECIFIC_POOL_FILE,
 ) -> tuple[list[dict], dict[str, list[dict]]]:
     """
-    加载通用维度池和类目专属维度池。
+    Load common dimension pool and category-specific dimension pool.
 
     Returns:
         common_pool: list of {standard_name, standard_definition}
@@ -145,15 +146,15 @@ def load_dimension_pools(
     with open(specific_pool_file, "r", encoding="utf-8") as f:
         specific_pool: dict[str, list[dict]] = json.load(f)
 
-    _logger.info(f"通用维度池加载完成，共 {len(common_pool)} 个维度")
-    _logger.info(f"类目专属维度池加载完成，共 {len(specific_pool)} 个类目")
+    _logger.info(f"Common dimension pool loaded: {len(common_pool)} dimensions")
+    _logger.info(f"Category-specific dimension pool loaded: {len(specific_pool)} categories")
     return common_pool, specific_pool
 
 
 def format_pool_for_prompt(pool: list[dict]) -> str:
     """
-    将维度池格式化为 JSON 字符串，仅保留 standard_name 和 standard_definition，
-    以紧凑但可读的形式呈现给 LLM。
+    Format the dimension pool as a JSON string, keeping only standard_name
+    and standard_definition, in a compact but readable form for the LLM.
     """
     simplified = [
         {
@@ -165,10 +166,10 @@ def format_pool_for_prompt(pool: list[dict]) -> str:
     return json.dumps(simplified, ensure_ascii=False, indent=2)
 
 
-# ==================== LLM 调用封装 ====================
+# ==================== LLM Call Wrapper ====================
 
 class ConcernAnalyzer:
-    """调用大模型分析 query 的维度关注点"""
+    """Call LLM to analyze dimension concerns for a query"""
 
     def __init__(
         self,
@@ -192,16 +193,16 @@ class ConcernAnalyzer:
         specific_pool_for_cate: list[dict],
     ) -> dict | None:
         """
-        对单条 query 进行维度关注点分析。
+        Analyze dimension concerns for a single query.
 
         Args:
-            query: 用户搜索词
-            category: 一级类目（如"美食"、"酒店"等）
-            common_pool: 通用维度池
-            specific_pool_for_cate: 当前类目对应的专属维度池
+            query: user search query
+            category: first-level category (e.g., "Food", "Hotel")
+            common_pool: common dimension pool
+            specific_pool_for_cate: category-specific dimension pool for current category
 
         Returns:
-            解析后的 dict，或 None（失败）
+            Parsed dict, or None on failure
         """
         common_pool_json = format_pool_for_prompt(common_pool)
         specific_pool_json = format_pool_for_prompt(specific_pool_for_cate)
@@ -231,28 +232,28 @@ class ConcernAnalyzer:
                 if result:
                     return result
                 _logger.warning(
-                    f"[第{attempt}次] JSON解析失败，query='{query[:30]}', 原始内容: {raw[:200]}"
+                    f"[Attempt {attempt}] JSON parse failed, query='{query[:30]}', raw: {raw[:200]}"
                 )
             except Exception as e:
-                _logger.warning(f"[第{attempt}/{self.retries}次] 调用失败: {e}")
+                _logger.warning(f"[Attempt {attempt}/{self.retries}] Call failed: {e}")
                 if attempt < self.retries:
                     time.sleep(5)
 
-        _logger.error(f"❌ query='{query[:30]}' 彻底失败，已放弃")
+        _logger.error(f"❌ query='{query[:30]}' totally failed, giving up")
         return None
 
     @staticmethod
     def _safe_extract_json(text: str) -> dict | None:
-        """从模型输出中安全提取 JSON 对象"""
+        """Safely extract JSON object from model output"""
         text = text.strip()
-        # 去除可能的 markdown 代码块标记
+        # Remove possible markdown code block markers
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
         text = text.strip()
         try:
             return json.loads(text)
         except json.JSONDecodeError:
-            # 尝试提取最外层 {...} 部分
+            # Try to extract the outermost {...} part
             match = re.search(r"\{.*\}", text, re.DOTALL)
             if match:
                 try:
@@ -262,7 +263,7 @@ class ConcernAnalyzer:
         return None
 
 
-# ==================== 并发处理 ====================
+# ==================== Concurrent Processing ====================
 
 def process_single(
     item: tuple[str, dict],
@@ -271,22 +272,22 @@ def process_single(
     specific_pool: dict[str, list[dict]],
 ) -> dict:
     """
-    处理单条记录。
+    Process a single record.
 
     Args:
-        item: (query_id, info_dict)，info_dict 含 keyword / first_cate / second_cate / third_cate
-        analyzer: ConcernAnalyzer 实例
-        common_pool: 通用维度池
-        specific_pool: 类目专属维度池（全量）
+        item: (query_id, info_dict), info_dict contains keyword / first_cate / second_cate / third_cate
+        analyzer: ConcernAnalyzer instance
+        common_pool: common dimension pool
+        specific_pool: full category-specific dimension pool
 
     Returns:
-        处理结果 dict
+        Processing result dict
     """
     query_id, info = item
     keyword = info.get("keyword", "")
     first_cate = info.get("first_cate", "")
 
-    # 获取当前类目的专属维度池，若不存在则使用空列表
+    # Get category-specific pool; use empty list if category not found
     specific_pool_for_cate: list[dict] = specific_pool.get(first_cate, [])
 
     result = analyzer.analyze(
@@ -307,7 +308,7 @@ def process_single(
     }
 
 
-# ==================== 主流程 ====================
+# ==================== Main Pipeline ====================
 
 def run(
     input_file: str = INPUT_FILE,
@@ -322,21 +323,21 @@ def run(
     retries: int = 3,
     max_samples: int = 0,
 ):
-    # 加载维度池
+    # Load dimension pools
     common_pool, specific_pool = load_dimension_pools(common_pool_file, specific_pool_file)
 
-    # 加载输入数据
-    _logger.info(f"加载输入数据: {input_file}")
+    # Load input data
+    _logger.info(f"Loading input data: {input_file}")
     with open(input_file, "r", encoding="utf-8") as f:
         data: dict = json.load(f)
 
     items = list(data.items())
     if max_samples > 0:
         items = items[:max_samples]
-    _logger.info(f"共 {len(items)} 条待处理")
+    _logger.info(f"Total {len(items)} records to process")
 
-    # 加载已有结果（支持断点续传）
-    # 已保存文件为压平格式（无 success 字段），凡存在于文件中的条目均视为成功
+    # Load existing results (checkpoint resume support)
+    # Records already saved are in flattened format (no success field); any record present is considered successful
     existing_results: dict[str, dict] = {}
     if os.path.exists(output_file):
         try:
@@ -345,7 +346,7 @@ def run(
             for rec in existing_list:
                 qid = rec.get("query_id")
                 if qid:
-                    # 将压平格式还原为内部处理格式，便于后续合并排序
+                    # Restore flattened format back to internal processing format for merging and sorting
                     existing_results[qid] = {
                         "query_id": qid,
                         "keyword": rec.get("query", ""),
@@ -364,15 +365,15 @@ def run(
                             }
                         },
                     }
-            _logger.info(f"断点续传：已找到 {len(existing_results)} 条成功记录，跳过重复处理")
+            _logger.info(f"Checkpoint resume: found {len(existing_results)} successful records, skipping")
         except Exception as e:
-            _logger.warning(f"读取已有结果失败，将从头开始: {e}")
+            _logger.warning(f"Failed to read existing results, starting from scratch: {e}")
 
-    # 过滤掉已处理成功的条目
+    # Filter out already successfully processed records
     items_to_process = [
         (qid, info) for qid, info in items if qid not in existing_results
     ]
-    _logger.info(f"实际需要处理: {len(items_to_process)} 条")
+    _logger.info(f"Records to actually process: {len(items_to_process)}")
 
     analyzer = ConcernAnalyzer(
         base_url=base_url,
@@ -399,7 +400,7 @@ def run(
                 new_results.append(res)
             except Exception as e:
                 item = future_to_item[future]
-                _logger.error(f"❌ query_id={item[0]} 处理异常: {e}")
+                _logger.error(f"❌ query_id={item[0]} processing error: {e}")
                 new_results.append({
                     "query_id": item[0],
                     "keyword": item[1].get("keyword", ""),
@@ -415,32 +416,32 @@ def run(
                 elapsed = time.time() - t_start
                 success_count = sum(1 for r in new_results if r.get("success"))
                 _logger.info(
-                    f"进度: {i}/{len(items_to_process)} | 成功: {success_count} | 耗时: {elapsed:.1f}s"
+                    f"Progress: {i}/{len(items_to_process)} | Success: {success_count} | Elapsed: {elapsed:.1f}s"
                 )
 
-                # 每 50 条做一次中间保存（断点续传支持）
+                # Intermediate save every 50 records (checkpoint support)
                 _save_results(
                     output_file,
                     list(existing_results.values()) + new_results,
                     items,
                 )
 
-    # 最终保存：按原始输入顺序排列
+    # Final save: sort by original input order
     all_results = list(existing_results.values()) + new_results
     _save_results(output_file, all_results, items)
 
     total_elapsed = time.time() - t_start
     success_count = sum(1 for r in all_results if r.get("success"))
     _logger.info(
-        f"✅ 完成！总计: {len(all_results)} | 成功: {success_count} | "
-        f"失败: {len(all_results) - success_count} | 耗时: {total_elapsed:.1f}s"
+        f"✅ Done! Total: {len(all_results)} | Success: {success_count} | "
+        f"Failed: {len(all_results) - success_count} | Elapsed: {total_elapsed:.1f}s"
     )
-    _logger.info(f"结果已保存至: {output_file}")
+    _logger.info(f"Results saved to: {output_file}")
 
 
 def _flatten_record(record: dict) -> dict:
     """
-    将单条处理结果压平为最终保存格式：
+    Flatten a single processing result into the final save format:
     {
         "query_id": ...,
         "query": ...,
@@ -456,7 +457,8 @@ def _flatten_record(record: dict) -> dict:
     }
     """
     concern = record.get("concern_analysis") or {}
-    concern_analysis = concern.get("concern_analysis", concern)  # 兼容直接包含 common_dimensions 的情况
+    # Compatible with both direct common_dimensions and nested concern_analysis structure
+    concern_analysis = concern.get("concern_analysis", concern)
 
     common_dims = []
     for dim in concern_analysis.get("common_dimensions", []):
@@ -483,8 +485,8 @@ def _flatten_record(record: dict) -> dict:
 
 def _save_results(output_file: str, results: list[dict], original_items: list[tuple]) -> None:
     """
-    按原始输入顺序对结果排序后，压平为简洁格式保存到文件。
-    每条记录格式：
+    Sort results by original input order, flatten to a clean format, and save to file.
+    Each record format:
     {
         "query_id": ...,
         "query": ...,
@@ -493,13 +495,13 @@ def _save_results(output_file: str, results: list[dict], original_items: list[tu
         "specific_dimensions": [{"dimension_name": ..., "concern_reason": ...}, ...]
     }
     """
-    # 按原始顺序排序
+    # Sort by original order
     order_map = {qid: idx for idx, (qid, _) in enumerate(original_items)}
     sorted_results = sorted(
         results,
         key=lambda r: order_map.get(r.get("query_id", ""), float("inf")),
     )
-    # 只保存成功的条目，并压平格式
+    # Only save successful records in flattened format
     flattened = [
         _flatten_record(r)
         for r in sorted_results
@@ -509,39 +511,39 @@ def _save_results(output_file: str, results: list[dict], original_items: list[tu
         json.dump(flattened, f, ensure_ascii=False, indent=2)
 
 
-# ==================== 主入口 ====================
+# ==================== Main Entry ====================
 
 def main():
-    parser = argparse.ArgumentParser(description="Query 维度关注点分析器")
+    parser = argparse.ArgumentParser(description="Query Dimension Concern Analyzer")
     parser.add_argument(
         "--input",
         type=str,
         default=INPUT_FILE,
-        help="输入 JSON 文件（sampled_query_ids.json 格式）",
+        help="Input JSON file (sampled_query_ids.json format)",
     )
     parser.add_argument(
         "--output",
         type=str,
         default=OUTPUT_FILE,
-        help="输出 JSON 文件路径",
+        help="Output JSON file path",
     )
     parser.add_argument(
         "--common_pool",
         type=str,
         default=COMMON_POOL_FILE,
-        help="通用维度池文件路径",
+        help="Common dimension pool file path",
     )
     parser.add_argument(
         "--specific_pool",
         type=str,
         default=SPECIFIC_POOL_FILE,
-        help="类目专属维度池文件路径",
+        help="Category-specific dimension pool file path",
     )
     parser.add_argument(
         "--api_key",
         type=str,
         default=None,
-        help="（可选）指定单个 API Key；不传则从内置 API_KEYS 列表随机选取",
+        help="(Optional) Specify a single API Key; if not provided, randomly selected from API_KEYS list",
     )
     parser.add_argument(
         "--base_url",
@@ -553,22 +555,22 @@ def main():
         "--model",
         type=str,
         default="gemini-3.1-pro-preview",
-        help="模型名称",
+        help="Model name",
     )
-    parser.add_argument("--temperature", type=float, default=0.6, help="温度参数")
-    parser.add_argument("--max_tokens", type=int, default=8192, help="最大 token 数")
-    parser.add_argument("--workers", type=int, default=8, help="并发线程数")
-    parser.add_argument("--retries", type=int, default=20, help="失败重试次数")
+    parser.add_argument("--temperature", type=float, default=0.6, help="Temperature parameter")
+    parser.add_argument("--max_tokens", type=int, default=8192, help="Maximum token count")
+    parser.add_argument("--workers", type=int, default=8, help="Number of concurrent threads")
+    parser.add_argument("--retries", type=int, default=20, help="Retry count on failure")
     parser.add_argument(
         "--max_samples",
         type=int,
         default=200,
-        help="最多处理多少条（0 表示全部）",
+        help="Maximum number of records to process (0 means all)",
     )
 
     args = parser.parse_args()
 
-    # 如果命令行传入了单个 key，则覆盖 API_KEYS 列表
+    # If a single key is passed via command line, override the API_KEYS list
     if args.api_key:
         global API_KEYS
         API_KEYS = [args.api_key]
