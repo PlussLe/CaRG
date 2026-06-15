@@ -1,47 +1,47 @@
 #!/usr/bin/env bash
 # =============================================================================
-# run_qworld.sh — 调用 run_qworld.py 生成 Criteria/Rubric（多模型串行）
-# 用法: bash run_qworld.sh
-# 每个模型会独立跑一遍，输出文件后缀为 _${model}.json，例如：
+# run_qworld.sh -- Invoke run_qworld.py to generate Criteria/Rubric (multi-model serial)
+# Usage: bash run_qworld.sh
+# Each model runs independently, with output file suffix _${model}.json, e.g.:
 #   output/qworld_criteria_gpt-4.1.json
 #   output/qworld_criteria_gpt-4o-mini.json
 # =============================================================================
 
-# ========================= 【配置区：按需修改】 =========================
+# ========================= [Configuration: modify as needed] =========================
 
-# ---------- 输入文件 ----------
+# ---------- Input file ----------
 INPUT_FILE=""
 OUTPUT_DIR=""
 
-# ---------- 模型列表（串行依次执行） ----------
+# ---------- Model list (run serially) ----------
 MODELS=(
 )
 
-# ---------- 调用参数 ----------
+# ---------- API call parameters ----------
 BASE_URL="" # API base URL
-TEMPERATURE=0.0                                       # 生成温度
-MAX_RETRIES=20                                        # 失败重试次数
-WORKERS=8                                             # 并发线程数
-MAX_SAMPLES=0                                     # 最多处理条数，0 = 全部（调试时可设为 10）
+TEMPERATURE=0.0                                       # Generation temperature
+MAX_RETRIES=20                                        # Retry count on failure
+WORKERS=8                                             # Concurrent thread count
+MAX_SAMPLES=0                                         # Max records to process, 0 = all (set to 10 for debugging)
 
-# ---------- Pipeline 超参 ----------
+# ---------- Pipeline hyperparameters ----------
 
-INIT_SCENARIOS=1         # 初始 Scenario 数 S（直接写入 prompt，控制成本）
-INIT_PERSPECTIVES=1      # 初始 Perspective 数 P（直接写入 prompt，控制成本）
-N_SCENARIO_EXPANDS=0     # Scenario 扩展轮数（0 = 不在初始 S 之外再扩展）
-N_PERSPECTIVE_EXPANDS=0  # Perspective 扩展轮数（0 = 不在初始 P 之外再扩展）
-N_CRITERIA_EXPANDS=1     # Criteria 扩展轮数
-DEDUP_THRESHOLD=0.8      # 去重余弦相似度阈值
+INIT_SCENARIOS=1         # Initial number of scenarios S (written into prompt, controls cost)
+INIT_PERSPECTIVES=1      # Initial number of perspectives P (written into prompt, controls cost)
+N_SCENARIO_EXPANDS=0     # Scenario expansion rounds (0 = no expansion beyond initial S)
+N_PERSPECTIVE_EXPANDS=0  # Perspective expansion rounds (0 = no expansion beyond initial P)
+N_CRITERIA_EXPANDS=1     # Criteria expansion rounds
+DEDUP_THRESHOLD=0.8      # Deduplication cosine similarity threshold
 
-# ---------- GPU 卡号 ----------
-# compare_rubric.py / run_qworld.py 本身走 API，不加载本地 GPU 模型。
-# 若节点上有其他 GPU 任务需要隔离资源，可在此指定可见卡号（如 0、1、0,1）。
-# 留空则不限制。
+# ---------- GPU device ----------
+# compare_rubric.py / run_qworld.py use API calls, no local GPU model is loaded.
+# If other GPU tasks need resource isolation on the node, specify visible GPU IDs here (e.g. 0, 1, 0,1).
+# Leave empty for no restriction.
 CUDA_VISIBLE_DEVICES=0
 
-# ---------- 断点续传 / 调试开关（true/false）----------
-RESUME=true   # true = 跳过已有 final_criteria 的记录
-DEBUG=false    # true = 打印 LLM 原始响应
+# ---------- Resume / debug switches (true/false) ----------
+RESUME=true   # true = skip records with existing final_criteria
+DEBUG=false    # true = print raw LLM responses
 
 # =======================================================================
 
@@ -49,35 +49,35 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_SCRIPT="${SCRIPT_DIR}/run_qworld.py"
-# qworld 包的实际位置，加入 PYTHONPATH 让 Python 能 import
+# Actual location of the qworld package; add to PYTHONPATH so Python can import it
 QWORLD_PKG_DIR="${SCRIPT_DIR}/github.com/mims-harvard/Qworld.git"
 
-# ---------- 检查输入文件 ----------
+# ---------- Check input file ----------
 if [[ ! -f "${INPUT_FILE}" ]]; then
-    echo "❌ 输入文件不存在: ${INPUT_FILE}"
+    echo "Input file not found: ${INPUT_FILE}"
     exit 1
 fi
 
-# ---------- 确保输出目录存在 ----------
+# ---------- Ensure output directory exists ----------
 mkdir -p "${OUTPUT_DIR}"
 
-# ---------- 激活 Conda 环境 ----------
+# ---------- Activate Conda environment ----------
 source activate 
 
-# ---------- 拼接可选开关参数 ----------
+# ---------- Build optional flag arguments ----------
 EXTRA_ARGS=()
 [[ "${RESUME}" == "true" ]] && EXTRA_ARGS+=("--resume")
 [[ "${DEBUG}"  == "true" ]] && EXTRA_ARGS+=("--debug")
 
-# ---------- 串行跑每个模型 ----------
+# ---------- Run each model serially ----------
 for MODEL in "${MODELS[@]}"; do
     OUTPUT_FILE="${OUTPUT_DIR}/qworld_criteria_${MODEL}.json"
 
     echo "============================================================"
-    echo "  模型: ${MODEL}"
-    echo "  输入: ${INPUT_FILE}"
-    echo "  输出: ${OUTPUT_FILE}"
-    echo "  开始时间: $(date '+%Y-%m-%d %H:%M:%S')"
+    echo "  Model: ${MODEL}"
+    echo "  Input: ${INPUT_FILE}"
+    echo "  Output: ${OUTPUT_FILE}"
+    echo "  Start time: $(date '+%Y-%m-%d %H:%M:%S')"
     echo "  init_scenarios    : ${INIT_SCENARIOS}  (S)"
     echo "  init_perspectives : ${INIT_PERSPECTIVES}  (P)"
     echo "  scenario_expands  : ${N_SCENARIO_EXPANDS}"
@@ -108,12 +108,12 @@ for MODEL in "${MODELS[@]}"; do
 
     EXIT_CODE=$?
     if [ ${EXIT_CODE} -ne 0 ]; then
-        echo "❌ 模型 ${MODEL} 运行失败（exit code: ${EXIT_CODE}），跳过后续模型"
+        echo "Model ${MODEL} failed (exit code: ${EXIT_CODE}), skipping subsequent models"
         exit ${EXIT_CODE}
     fi
 
-    echo "✅ 模型 ${MODEL} 完成，输出: ${OUTPUT_FILE}"
+    echo "Model ${MODEL} completed, output: ${OUTPUT_FILE}"
     echo ""
 done
 
-echo "🎉 所有模型均已完成！"
+echo "All models completed!"
