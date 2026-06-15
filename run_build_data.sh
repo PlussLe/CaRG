@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Prompt 版本，可选: v1, v2, ...
+# Prompt version, options: v1, v2, ...
 PROMPT_VERSION="v2"
 
 python build_data.py \
