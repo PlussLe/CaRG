@@ -1,6 +1,6 @@
 """
 
-用法:
+Usage:
     python run_qworld_diff.py -o output/qworld_criteria_diff_gemini.json
     python run_qworld_diff.py -o output/qworld_criteria_diff_gemini.json --model gemini-3.1-pro-preview --workers 8
     python run_qworld_diff.py -o output/qworld_criteria_diff_gemini.json --resume
@@ -14,7 +14,7 @@ import os
 import sys
 from typing import Dict, List, Optional
 
-# ==================== 日志 ====================
+# ==================== Logging ====================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,7 +22,7 @@ logging.basicConfig(
 )
 _logger = logging.getLogger(__name__)
 
-# ==================== 常量 ====================
+# ==================== Constants ====================
 
 BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
 QWORLD_DIR = os.path.join(BASE_DIR, "github.com", "mims-harvard", "Qworld.git")
@@ -31,28 +31,28 @@ INPUT_FILE  = ""
 OUTPUT_DIR  = os.path.join(BASE_DIR, "output")
 OUTPUT_FILE = os.path.join(OUTPUT_DIR, "qworld_criteria_diff_gemini.json")
 
-# 默认 API Key 池（与 run_qworld.py / compare_rubric.py 保持完全一致）
+# Default API Key pool (consistent with run_qworld.py / compare_rubric.py)
 _DEFAULT_API_KEYS = [
 ]
 
 _BASE_URL = ""
 
 
-# ==================== 数据加载 ====================
+# ==================== Data Loading ====================
 
 def load_input(filepath: str) -> List[Dict]:
     """
-    加载 score_diff JSON 文件，构建为 Qworld 所需的 list[dict] 格式。
+    Load a score_diff JSON file and build it into the list[dict] format required by Qworld.
 
-    输入格式（score_diff_*.json）：
-      [{"query": "...", "answer_A得分": ..., "answer_B得分": ..., "得分高者": "..."}, ...]
+    Input format (score_diff_*.json):
+      [{"query": "...", "answer_A score": ..., "answer_B score": ..., "higher scorer": "..."}, ...]
 
-    输出格式（Qworld list）：
+    Output format (Qworld list):
       [{"id": "0", "question": "..."}, {"id": "1", "question": "..."}, ...]
 
-    query_id 使用列表下标 str(idx) 代替。
+    query_id is replaced by the list index str(idx).
     """
-    _logger.info(f"加载输入文件: {filepath}")
+    _logger.info(f"Loading input file: {filepath}")
     with open(filepath, "r", encoding="utf-8") as f:
         diff_data: list[dict] = json.load(f)
 
@@ -66,11 +66,11 @@ def load_input(filepath: str) -> List[Dict]:
             "question": query,
         })
 
-    _logger.info(f"已从 score_diff 格式构建 {len(items)} 条记录（query → question, idx → id）")
+    _logger.info(f"Built {len(items)} records from score_diff format (query -> question, idx -> id)")
     return items
 
 
-# ==================== 主流程 ====================
+# ==================== Main Pipeline ====================
 
 def run(
     input_file: str  = INPUT_FILE,
@@ -91,14 +91,14 @@ def run(
     init_scenarios: int = 2,
     init_perspectives: int = 2,
 ):
-    # ---- 将 Qworld 包目录加入 sys.path ----
+    # ---- Add Qworld package directory to sys.path ----
     if QWORLD_DIR not in sys.path:
         sys.path.insert(0, QWORLD_DIR)
 
     from qworld import CriteriaGenerator  # noqa: E402
 
-    # ---- API Key 池处理 ----
-    # 优先级：命令行 --api-keys > 环境变量 AIGC_API_KEYS > 默认内置池
+    # ---- API Key pool resolution ----
+    # Priority: command-line --api-keys > env var AIGC_API_KEYS > default built-in pool
     env_keys = [
         k.strip()
         for k in os.environ.get("AIGC_API_KEYS", "").split(",")
@@ -106,22 +106,22 @@ def run(
     ]
     if api_keys:
         resolved_keys = list(api_keys)
-        _logger.info(f"使用命令行传入的 API Key 池（{len(resolved_keys)} 个 key）")
+        _logger.info(f"Using API Key pool from command line ({len(resolved_keys)} keys)")
     elif env_keys:
         resolved_keys = env_keys
-        _logger.info(f"使用环境变量 AIGC_API_KEYS 中的 Key 池（{len(resolved_keys)} 个 key）")
+        _logger.info(f"Using API Key pool from env var AIGC_API_KEYS ({len(resolved_keys)} keys)")
     else:
         resolved_keys = list(_DEFAULT_API_KEYS)
-        _logger.info(f"使用默认内置 API Key 池（{len(resolved_keys)} 个 key）")
+        _logger.info(f"Using default built-in API Key pool ({len(resolved_keys)} keys)")
 
-    # ---- 加载输入数据 ----
+    # ---- Load input data ----
     items = load_input(input_file)
 
     if max_samples > 0:
         items = items[:max_samples]
-        _logger.info(f"--max-samples={max_samples}，截取前 {len(items)} 条")
+        _logger.info(f"--max-samples={max_samples}, truncating to first {len(items)} records")
 
-    # ---- 断点续传：过滤已处理记录 ----
+    # ---- Resume from checkpoint: filter already-processed records ----
     existing: List[Dict] = []
     if resume and os.path.exists(output_file):
         try:
@@ -133,26 +133,26 @@ def run(
                 if "final_criteria" in r
             }
             items = [item for item in items if item.get("id") not in done_ids]
-            _logger.info(f"断点续传：已完成 {len(done_ids)} 条，剩余 {len(items)} 条待处理")
+            _logger.info(f"Resume: {len(done_ids)} records already completed, {len(items)} remaining")
         except Exception as e:
-            _logger.warning(f"读取已有输出失败，将从头开始: {e}")
+            _logger.warning(f"Failed to read existing output, starting from scratch: {e}")
             existing = []
 
     if not items:
-        _logger.info("没有需要处理的记录，退出。")
+        _logger.info("No records to process, exiting.")
         return
 
-    _logger.info(f"待处理 {len(items)} 条 | 模型: {model} | 并发: {max_workers}")
+    _logger.info(f"To process: {len(items)} | model: {model} | workers: {max_workers}")
     _logger.info(f"base_url: {base_url}")
     _logger.info(
-        f"pipeline 参数: init_scenarios={init_scenarios}, init_perspectives={init_perspectives}, "
+        f"Pipeline params: init_scenarios={init_scenarios}, init_perspectives={init_perspectives}, "
         f"scenario_expands={n_scenario_expands}, "
         f"perspective_expands={n_perspective_expands}, "
         f"criteria_expands={n_criteria_expands}, "
         f"dedup_threshold={dedup_threshold}"
     )
 
-    # ---- 初始化 CriteriaGenerator（provider）----
+    # ---- Initialize CriteriaGenerator (provider) ----
     gen = CriteriaGenerator(
         model=model,
         base_url=base_url,
@@ -171,10 +171,10 @@ def run(
 
     _logger.info(f"provider: {gen.provider}")  
 
-    # ---- 生成 ----
+    # ---- Generate ----
     results = gen.generate(items)
 
-    # ---- 合并并保存 ----
+    # ---- Merge and save ----
     all_results = existing + (results if isinstance(results, list) else [results])
     os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
     with open(output_file, "w", encoding="utf-8") as f:
@@ -182,93 +182,93 @@ def run(
 
     success = sum(1 for r in results if "error" not in r) if isinstance(results, list) else (1 if "error" not in results else 0)
     total = len(results) if isinstance(results, list) else 1
-    _logger.info(f"✅ 完成！成功: {success}/{total}。结果已保存至: {output_file}")
+    _logger.info(f"Done! Success: {success}/{total}. Results saved to: {output_file}")
 
 
-# ==================== 入口 ====================
+# ==================== Entry Point ====================
 
 def main():
     parser = argparse.ArgumentParser(
-        description="运行 Qworld Criteria Generator（diff 输入版）",
+        description="Run Qworld Criteria Generator (diff input version)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
     parser.add_argument(
         "-i", "--input", default=INPUT_FILE,
-        help=f"输入 JSON 文件路径（score_diff_*.json 格式，默认: {INPUT_FILE}）",
+        help=f"Input JSON file path (score_diff_*.json format, default: {INPUT_FILE})",
     )
     parser.add_argument(
         "-o", "--output", default=OUTPUT_FILE,
-        help=f"输出 JSON 文件路径（默认: {OUTPUT_FILE}）",
+        help=f"Output JSON file path (default: {OUTPUT_FILE})",
     )
     parser.add_argument(
         "-m", "--model", default="",
-        help="模型名称（默认: ）",
+        help="Model name (default: )",
     )
     parser.add_argument(
         "--base-url", default=_BASE_URL,
-        help=f"API base URL（默认: {_BASE_URL}）",
+        help=f"API base URL (default: {_BASE_URL})",
     )
     parser.add_argument(
         "--api-keys", default=None,
-        help="逗号分隔的 API Key 列表（覆盖默认池和 AIGC_API_KEYS 环境变量）",
+        help="Comma-separated list of API Keys (overrides default pool and AIGC_API_KEYS env var)",
     )
     parser.add_argument(
         "--temperature", type=float, default=0.4,
-        help="生成温度（默认: 0.4）",
+        help="Generation temperature (default: 0.4)",
     )
     parser.add_argument(
         "--n-scenario-expands", type=int, default=3,
-        help="Scenario 扩展轮数（默认: 3）",
+        help="Number of scenario expansion rounds (default: 3)",
     )
     parser.add_argument(
         "--n-perspective-expands", type=int, default=4,
-        help="Perspective 扩展轮数（默认: 4）",
+        help="Number of perspective expansion rounds (default: 4)",
     )
     parser.add_argument(
         "--init-scenarios", type=int, default=2,
-        help="初始生成的 Scenario 数量（默认: 2）",
+        help="Initial number of scenarios to generate (default: 2)",
     )
     parser.add_argument(
         "--init-perspectives", type=int, default=2,
-        help="每个 Scenario 初始生成的 Perspective 数量（默认: 2）",
+        help="Initial number of perspectives per scenario to generate (default: 2)",
     )
     parser.add_argument(
         "--n-criteria-expands", type=int, default=3,
-        help="Criteria 扩展轮数（默认: 3）",
+        help="Number of criteria expansion rounds (default: 3)",
     )
     parser.add_argument(
         "--dedup-threshold", type=float, default=0.6,
-        help="去重余弦相似度阈值（默认: 0.6）",
+        help="Deduplication cosine similarity threshold (default: 0.6)",
     )
     parser.add_argument(
         "--workers", type=int, default=8,
-        help="并发线程数（默认: 8）",
+        help="Number of concurrent threads (default: 8)",
     )
     parser.add_argument(
         "--max-retries", type=int, default=10,
-        help="LLM 调用最大重试次数（默认: 10）",
+        help="Max LLM call retry count (default: 10)",
     )
     parser.add_argument(
         "--max-samples", type=int, default=0,
-        help="最多处理条数，0 表示全部（默认: 0）",
+        help="Max records to process, 0 = all (default: 0)",
     )
     parser.add_argument(
         "--resume", action="store_true",
-        help="开启断点续传，跳过已有 final_criteria 的记录",
+        help="Enable resume from checkpoint, skipping records with existing final_criteria",
     )
     parser.add_argument(
         "--debug", action="store_true",
-        help="输出 LLM 原始响应（调试用）",
+        help="Print raw LLM responses (for debugging)",
     )
 
     args = parser.parse_args()
 
-    # 解析 api_keys 参数
+    # Parse api_keys argument
     api_keys = None
     if args.api_keys:
         api_keys = [k.strip() for k in args.api_keys.split(",") if k.strip()]
-        _logger.info(f"命令行 api_keys: {len(api_keys)} 个")
+        _logger.info(f"Command-line api_keys: {len(api_keys)} keys")
 
     run(
         input_file=args.input,
