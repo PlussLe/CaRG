@@ -1,17 +1,17 @@
 """
-rubric_generation.py  (TICK-Q Step 1 仅 Checklist 版本)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-针对 sampled_query_ids.json 中的每条 query，仅执行 Step 1 生成 Checklist Questions。
+rubric_generation.py  (TICK-Q Step 1 Checklist-only version)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+For each query in sampled_query_ids.json, execute only Step 1 to generate Checklist Questions.
 
-  Step 1 – Checklist 生成 : 根据 Query 生成 4-8 个可判定的 Yes/No 问题
+  Step 1 - Checklist Generation: Generate 4-8 deterministic Yes/No questions based on the Query
 
-输入：
+Input:
   data/sampled_query_ids.json
 
-输出：
+Output:
   output/rubric_output_tickq.json
 
-用法:
+Usage:
     python rubric_generation.py
     python rubric_generation.py --workers 8 --max_samples 100
 """
@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from openai import OpenAI
 
-# ==================== 日志 ====================
+# ==================== Logging ====================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,7 +35,7 @@ logging.basicConfig(
 )
 _logger = logging.getLogger(__name__)
 
-# ==================== 常量路径 ====================
+# ==================== Constant Paths ====================
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -44,7 +44,7 @@ OUTPUT_DIR = ""
 INPUT_FILE = ""
 OUTPUT_FILE = os.path.join(OUTPUT_DIR, "rubric_output_tickq.json")
 
-# ==================== API Key 池 ====================
+# ==================== API Key Pool ====================
 
 _env_keys = [
     k.strip()
@@ -57,65 +57,81 @@ API_KEYS = _env_keys or [
 
 
 def pick_api_key() -> str:
-    """从 API_KEYS 列表中随机取一个 key 返回。"""
+    """Randomly pick one key from the API_KEYS list."""
     return random.choice(API_KEYS)
 
 
 # ==================== Prompt ====================
 
-SYSTEM_PROMPT = "你是一位资深的--搜索质量评估专家。你的核心任务是为特定的用户搜索词（Query）制定一套专业的打分量表（Rubric），用于评估大模型或搜索系统给出的【纯文本】最终回答/结果页的质量。"
+SYSTEM_PROMPT = "You are a senior search quality evaluation expert. Your core task is to design a professional scoring rubric (Rubric) for a specific user search query, used to evaluate the quality of [pure-text] final responses/results produced by LLMs or search systems."
 
 USER_TEMPLATE = """\
 # Task
 
-请严格按照以下步骤，完成打分量表的制定：
+Please follow the steps below strictly to complete the rubric design:
 
-**Step 1: 深度意图解构与场景推演**
-- 剖析【用户Query】的显式需求（字面要找什么）与隐式需求（背后有什么潜在担忧或特定偏好）。
-- 推演用户当下的消费场景（如：是即时解馋、周末聚餐，还是外地旅游打卡？），并识别该 Query 是否存在易错点（如错别字、易混淆的山寨品牌等）。
+**Step 1: Deep Intent Deconstruction & Scenario Inference**
+- Analyze the explicit needs (what the user literally wants) and implicit needs (underlying concerns \
+  or specific preferences) of the [User Query].
+- Infer the user's current consumption scenario (e.g., immediate craving, weekend gathering, \
+  or tourist sightseeing), and identify any error-prone aspects of the Query (e.g., typos, \
+  easily confused counterfeit brands, etc.).
 
-**Step 2: 核心评估维度的提炼**
-- 结合 Step 1 的意图分析，调动你的本地生活业务常识，发散并提炼出决定该 Query 回答质量好坏的 **3-8 个**核心评估维度。
+**Step 2: Extracting Core Evaluation Dimensions**
+- Based on the intent analysis from Step 1, draw on your local-life business knowledge to \
+  brainstorm and extract **3-8** core evaluation dimensions that determine the quality of \
+  the response to this Query.
 
-**Step 3: 制定具象化的正负向打分标准**
-- 为你提炼出的每一个维度，撰写极具针对性的正向（高分）和负向（扣分）评估标准。
-- 高分标准需描绘出大模型应如何通过文本完美解决用户痛点；扣分标准需精准预判大模型容易犯的错（如生硬拆词、常识错误、废话堆砌等）。
+**Step 3: Defining Concrete Positive/Negative Scoring Criteria**
+- For each extracted dimension, write highly targeted positive (high-score) and negative \
+  (deduction) evaluation criteria.
+- High-score criteria should describe how an LLM can perfectly solve the user's pain points \
+  through text; deduction criteria should precisely predict common LLM mistakes (e.g., forced \
+  keyword splitting, factual errors, padding with filler content, etc.).
 
-# ⚠️ 评估准则
+# Strict Guidelines
 
-1. **评估对象是纯文本**：你制定的标准必须是评估员仅凭阅读大模型生成的文本就能直接判断的。不能要求评估员去核实线下的实时状态（如当前排队人数、菜品是否售罄），也不能要求大模型具备前端UI能力（如地图卡片、一键导航）。
+1. **Evaluate pure text**: The criteria you design must be directly judgeable by evaluators \
+   based solely on reading the LLM-generated text. Do not require evaluators to verify offline \
+   real-time status (e.g., current queue count, whether dishes are sold out), nor require \
+   the LLM to have front-end UI capabilities (e.g., map cards, one-click navigation).
 
-2. **维度之间不能重叠**：提炼的维度必须各司其职（符合 MECE 原则），同一个错误只能在一个维度里被扣分，绝不允许出现逻辑交叉。
+2. **Dimensions must not overlap**: The extracted dimensions must each serve a distinct purpose \
+   (following the MECE principle). The same error can only be penalized in one dimension; \
+   logical overlap is strictly prohibited.
 
-3. **打分标准要具体**：好的标准要紧扣Query语境，坏的标准要指出大模型真实容易犯的错（如答非所问、地址幻觉、缺乏关键决策信息），拒绝放之四海而皆准的废话。
+3. **Criteria must be specific**: Good criteria must be tightly tied to the Query context; \
+   bad criteria must point out real mistakes LLMs tend to make (e.g., irrelevant answers, \
+   address hallucinations, missing key decision information). Reject generic platitudes.
 
-# Output Format (严格输出 JSON，不要输出任何 Markdown 标记或多余文字)
+# Output Format (Output strict JSON, no Markdown markup or extra text)
 
 {{
-  "intent_analysis": "简述用户的核心诉求与潜在痛点（50字以内）。",
+  "intent_analysis": "Briefly describe the user's core needs and potential pain points (within 50 words).",
   "rubric_dimensions": [
     {{
-      "dimension_name": "提炼的维度名称",
-      "good_response_criteria": "【紧扣Query】具体的高分纯文本回答表现...",
-      "bad_response_criteria": "【紧扣Query】具体的扣分纯文本回答表现..."
+      "dimension_name": "Extracted dimension name",
+      "good_response_criteria": "[Tightly tied to Query] Specific high-score pure-text response performance...",
+      "bad_response_criteria": "[Tightly tied to Query] Specific deduction pure-text response performance..."
     }}
   ]
 }}
 
 # Input
 
-用户Query：【{query}】
-所属类目：【{category}】"""
+User Query: [{query}]
+Category: [{category}]"""
 
 
 # ==================== TICK-Q Prompt ====================
 
 TICK_Q_CHECKLIST_SYSTEM_PROMPT = """
+You are a rigorous search quality evaluation standard design expert. Your task is to generate \
+a set of Checklist Questions for evaluating the quality of [pure-text responses] generated by \
+LLMs / intelligent search systems, based on the user Query.
 
-你是一位严谨的搜索质量评估标准设计专家。你的任务是根据用户 Query，生成一组用于评价大模型/智能搜索系统【纯文本回答】质量的 Checklist Questions。
-
-这些 Checklist Questions 后续会被转换成正式的打分量表，因此必须具体、可客观判定、且极度贴合当前 Query 的语境。
-
+These Checklist Questions will later be converted into a formal scoring rubric, so they must be \
+specific, objectively determinable, and highly tailored to the context of the current Query.
 """
 
 
@@ -123,43 +139,40 @@ TICK_Q_CHECKLIST_USER_TEMPLATE = """
 
 # Task
 
-
-
-请根据给定的用户 Query，生成一组 Checklist Questions，用于判断一个【纯文本推荐、商户列表或综合解答】是否完美满足了该 Query。
-
-
+Please generate a set of Checklist Questions based on the given user Query, to determine whether \
+a [pure-text recommendation, merchant list, or comprehensive answer] perfectly satisfies the Query.
 
 # Requirements
 
+1. **Yes/No format**: Each question must be an interrogative sentence that can be answered with \
+   "Yes" or "No" clearly (starting with "Does the response...").
 
+2. **Single dimension**: Each question examines only one independent dimension, avoiding combining \
+   multiple requirements into one (following the MECE principle).
 
-1. **Yes/No 格式**：每个问题必须是可以用"Yes"或"No"明确回答的疑问句（以"回答是否..."开头）。
+3. **Context-specific**: Questions must be tightly tied to the explicit needs and potential pain \
+   points of the current Query. Do not generate generic platitudes like "Is the response relevant?" \
+   or "Is the response helpful?".
 
-2. **单一维度**：每个问题只考察一个独立维度，避免把多个要求缝合在一起（符合 MECE 原则）。
+4. **O2O scenario coverage**: Prioritize covering key dimensions of local-life search, such as:
 
-3. **紧扣语境**：问题必须紧扣当前 Query 的显式需求和潜在痛点，不要生成"回答是否相关"、"回答是否有帮助"等放之四海而皆准的废话。
+   - Category/service/brand match
 
-4. **O2O 场景覆盖**：优先覆盖本地生活搜索的关键维度，例如：
+   - Location/distance/business district/city constraints
 
-   - 品类/服务/品牌匹配度
+   - Scenario and user-group fit
 
-   - 地点/距离/商圈/城市约束
+   - Merchant quality and pitfall avoidance (e.g., avoiding closed-down stores, counterfeit brands)
 
-   - 场景与人群适配度
+   - Offline navigation assistance (e.g., transportation, specific address)
 
-   - 商户质量与避坑（如防撤柜、防山寨）
+5. **Pure-text constraint**: Never require evaluators to verify information beyond the pure text \
+   (e.g., real-time offline inventory, queue status), nor require the response to contain front-end \
+   UI elements (e.g., clickable buttons, map cards, real photos).
 
-   - 线下寻址辅助（如交通、具体位置）
+6. **Count limit**: Generate 4-8 of the most critical questions.
 
-5. **纯文本约束**：绝不能要求评估员去核实纯文本之外的信息（如线下实时库存、排队状态），也不能要求回答包含前端 UI（如可点击的按钮、地图卡片、实拍图）。
-
-6. **数量限制**：生成 4-8 个最核心的问题。
-
-
-
-# Output Format (严格输出 JSON，不要输出任何 Markdown 标记)
-
-
+# Output Format (Output strict JSON, no Markdown markup)
 
 {{
 
@@ -169,9 +182,9 @@ TICK_Q_CHECKLIST_USER_TEMPLATE = """
 
       "id": "C1",
 
-      "question": "回答是否明确指出了...？",
+      "question": "Does the response explicitly state...?",
 
-      "focus": "该问题关注的评价维度（如：品牌一致性、地址准确度）"
+      "focus": "The evaluation dimension this question focuses on (e.g., brand consistency, address accuracy)"
 
     }}
 
@@ -179,22 +192,18 @@ TICK_Q_CHECKLIST_USER_TEMPLATE = """
 
 }}
 
-
-
 # Input
 
-
-
-用户 Query：【{query}】
+User Query: [{query}]
 
 """
 
 TICK_Q_MATERIALIZE_SYSTEM_PROMPT = """
+You are a top-tier search evaluation Rubric rewriting expert. Your task is to rigorously rewrite \
+Checklist Questions into a formal scoring rubric.
 
-你是一位顶尖的搜索评估 Rubric 改写专家。你的任务是把 Checklist Questions 严谨地改写成正式的打分量表（Rubric）。
-
-你只能基于给定的 Checklist 进行格式化、具象化和正负向拆解，绝不允许凭空捏造 Checklist 中不存在的评价维度。
-
+You can only format, concretize, and decompose into positive/negative criteria based on the given \
+Checklist. You are strictly prohibited from fabricating evaluation dimensions that do not exist in the Checklist.
 """
 
 
@@ -202,49 +211,47 @@ TICK_Q_MATERIALIZE_USER_TEMPLATE = """
 
 # Task
 
+I will provide a user Query and a set of Checklist Questions generated for that Query.
 
+Please rewrite each Checklist Question into a formal Rubric dimension, for evaluating the quality \
+of [pure-text responses] generated by LLMs for that Query.
 
-我将提供一个用户 Query，以及一组根据该 Query 生成的 Checklist Questions。
+# Core Constraints
 
-请你把每个 Checklist Question 改写成正式的 Rubric 维度，用于评价大模型针对该 Query 生成的【纯文本回答】的质量。
+1. **Absolute fidelity**: Do not add evaluation dimensions not present in the Checklist; do not \
+   remove important constraints from the Checklist.
 
+2. **Positive/negative decomposition**:
 
+   - A "Yes" answer to a Checklist question should be rewritten as `good_response_criteria` (high-score standard).
 
-# Core Constraints (核心约束)
+   - A "No" answer to a Checklist question should be rewritten as `bad_response_criteria` (deduction standard).
 
+3. **Concretization**: You may rewrite overly abstract expressions in the Checklist more concretely \
+   (e.g., supplement specific error examples based on the Query), but you must not introduce new \
+   business requirements that have no basis in the Query.
 
+4. **Prevent overlap**: Semantically highly overlapping Checklists may be merged to ensure the \
+   final dimensions each serve a distinct purpose.
 
-1. **绝对忠实**：不得新增 Checklist 中没有的评价维度；不得删除 Checklist 中的重要约束。
-
-2. **正负向拆解**：
-
-   - Checklist 回答为 "Yes" 的表现，应改写为 `good_response_criteria`（高分标准）。
-
-   - Checklist 回答为 "No" 的表现，应改写为 `bad_response_criteria`（扣分标准）。
-
-3. **具象化**：你可以把 Checklist 中过于抽象的表达改写得更具体（例如结合 Query 补充具体的错误例子），但不能引入 Query 中没有依据的新业务要求。
-
-4. **防重叠**：可以合并语义高度重复的 Checklist，确保最终生成的维度各司其职。
-
-
-
-# Output Format (严格输出 JSON，不要输出任何 Markdown 标记)
-
-
+# Output Format (Output strict JSON, no Markdown markup)
 
 {{
 
-  "intent_analysis": "简述用户的核心诉求与潜在痛点（50字以内，可基于 Checklist 综合推演）。",
+  "intent_analysis": "Briefly describe the user's core needs and potential pain points \
+(within 50 words, can be inferred from the Checklist).",
 
   "rubric_dimensions": [
 
     {{
 
-      "dimension_name": "简短的中文维度名（基于 Checklist 的 focus）",
+      "dimension_name": "Short dimension name (based on Checklist focus)",
 
-      "good_response_criteria": "【紧扣Query】具体的高分纯文本回答表现（对应 Yes）...",
+      "good_response_criteria": "[Tightly tied to Query] Specific high-score pure-text response \
+performance (corresponding to Yes)...",
 
-      "bad_response_criteria": "【紧扣Query】具体的扣分纯文本回答表现（对应 No，指出具体易犯的错误）...",
+      "bad_response_criteria": "[Tightly tied to Query] Specific deduction pure-text response \
+performance (corresponding to No, pointing out specific common mistakes)...",
 
       "source_checklist_ids": ["C1", "C2"]
 
@@ -254,26 +261,19 @@ TICK_Q_MATERIALIZE_USER_TEMPLATE = """
 
 }}
 
-
-
 # Input
 
+User Query: [{query}]
 
-
-用户 Query：【{query}】
-
-
-
-Checklist Questions：
+Checklist Questions:
 
 {checklist_questions_json}
 
 """
 
 TICK_Q_FAITHFULNESS_CHECK_SYSTEM_PROMPT = """
-
-你是一位严苛的逻辑审计专家。你的任务是校验生成的 Rubric Items 是否绝对忠实于原始的 Checklist Questions。
-
+You are a strict logic audit expert. Your task is to verify whether the generated Rubric Items \
+are absolutely faithful to the original Checklist Questions.
 """
 
 
@@ -281,25 +281,20 @@ TICK_Q_FAITHFULNESS_CHECK_USER_TEMPLATE = """
 
 # Task
 
+Please review the Rubric Items one by one and determine whether they introduce "new evaluation \
+dimensions" or "new business constraints" that are entirely absent from the original Checklist Questions.
 
+# Judgment Rules
 
-请逐一审查 Rubric Items，判断它们是否引入了原始 Checklist Questions 中根本不存在的"新评价维度"或"新业务约束"。
+1. **Allowed rewriting (Pass)**: Concretizing abstract concepts from the Checklist \
+   (e.g., Checklist mentions "whether the category matches", Rubric gives an example \
+   "recommending a non-restaurant venue should result in deduction") is considered valid rewriting.
 
+2. **Prohibited fabrication (Fail)**: The Rubric proposes assessment points completely absent \
+   from the Checklist (e.g., Checklist only asks whether the address is accurate, but the Rubric \
+   requires evaluating "whether parking discount information is provided").
 
-
-# 判定规则
-
-
-
-1. **允许的改写 (Pass)**：将 Checklist 中的抽象概念具象化（例如 Checklist 提到"是否匹配品类"，Rubric 举例"如推荐了非餐饮店则扣分"），属于合理改写。
-
-2. **违规的捏造 (Fail)**：Rubric 提出了 Checklist 中完全没有提及的考核点（例如 Checklist 只问了地址是否准确，Rubric 却要求评估"是否提供了停车优惠信息"）。
-
-
-
-# Output Format (严格输出 JSON，不要输出任何 Markdown 标记)
-
-
+# Output Format (Output strict JSON, no Markdown markup)
 
 {{
 
@@ -307,11 +302,11 @@ TICK_Q_FAITHFULNESS_CHECK_USER_TEMPLATE = """
 
     {{
 
-      "dimension_name": "Rubric中的维度名称",
+      "dimension_name": "Dimension name in the Rubric",
 
-      "is_faithful": true, // 或 false
+      "is_faithful": true, // or false
 
-      "reasoning": "简要说明判定理由。如果为 false，必须明确指出哪个要求是无中生有的。",
+      "reasoning": "Brief explanation of the judgment. If false, must clearly state which requirement was fabricated.",
 
       "source_checklist_ids": ["C1"]
 
@@ -319,37 +314,29 @@ TICK_Q_FAITHFULNESS_CHECK_USER_TEMPLATE = """
 
   ],
 
-  "overall_pass": true // 只有当所有维度都为 true 时才为 true
+  "overall_pass": true // true only when all dimensions are true
 
 }}
 
-
-
 # Input
 
+User Query: [{query}]
 
-
-用户 Query：【{query}】
-
-
-
-原始 Checklist Questions：
+Original Checklist Questions:
 
 {checklist_questions_json}
 
-
-
-生成的 Rubric Items：
+Generated Rubric Items:
 
 {rubric_items_json}
 
 """
 
 
-# ==================== LLM 调用封装 ====================
+# ==================== LLM Call Wrapper ====================
 
 class RubricGenerator:
-    """调用大模型，通过 TICK-Q 三步流水线为单条 query 生成 Rubric"""
+    """Calls an LLM to generate a Rubric for a single query via the TICK-Q three-step pipeline."""
 
     def __init__(
         self,
@@ -371,7 +358,7 @@ class RubricGenerator:
         user_content: str,
         label: str = "",
     ) -> dict | None:
-        """通用 LLM 调用，带重试逻辑，返回解析后的 dict 或 None。"""
+        """Generic LLM call with retry logic, returns parsed dict or None."""
         for attempt in range(1, self.retries + 1):
             try:
                 api_key = pick_api_key()
@@ -390,17 +377,17 @@ class RubricGenerator:
                 if result:
                     return result
                 _logger.warning(
-                    f"[{label} 第{attempt}次] JSON解析失败，原始: {raw[:200]}"
+                    f"[{label} Attempt {attempt}] JSON parse failed, raw: {raw[:200]}"
                 )
             except Exception as e:
-                _logger.warning(f"[{label} 第{attempt}/{self.retries}次] 调用失败: {e}")
+                _logger.warning(f"[{label} Attempt {attempt}/{self.retries}] Call failed: {e}")
                 if attempt < self.retries:
                     time.sleep(5)
-        _logger.error(f"❌ [{label}] 彻底失败，已放弃")
+        _logger.error(f"[{label}] Completely failed, giving up")
         return None
 
     def generate_checklist(self, query: str) -> dict | None:
-        """Step 1: 生成 Checklist Questions"""
+        """Step 1: Generate Checklist Questions"""
         user_content = TICK_Q_CHECKLIST_USER_TEMPLATE.format(query=query)
         return self._call_llm(
             system_prompt=TICK_Q_CHECKLIST_SYSTEM_PROMPT,
@@ -414,18 +401,18 @@ class RubricGenerator:
         category: str = "",
     ) -> dict | None:
         """
-        仅执行 Step 1：生成 Checklist Questions。
-        返回包含 checklist 的 dict，失败则返回 None。
+        Execute Step 1 only: generate Checklist Questions.
+        Returns a dict containing the checklist, or None on failure.
         """
         checklist = self.generate_checklist(query)
         if not checklist:
-            _logger.error(f"❌ Step1 Checklist 失败，query='{query[:30]}'")
+            _logger.error(f"Step 1 Checklist failed, query='{query[:30]}'")
             return None
         return {"checklist": checklist}
 
     @staticmethod
     def _safe_extract_json(text: str) -> dict | None:
-        """从模型输出中安全提取 JSON 对象"""
+        """Safely extract a JSON object from model output."""
         text = text.strip()
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
@@ -442,21 +429,21 @@ class RubricGenerator:
         return None
 
 
-# ==================== 并发处理 ====================
+# ==================== Concurrent Processing ====================
 
 def process_single(
     item: tuple[str, dict],
     generator: RubricGenerator,
 ) -> dict:
     """
-    处理单条记录（仅 Step 1 Checklist）。
+    Process a single record (Step 1 Checklist only).
 
     Args:
         item: (query_id, info_dict)
-        generator: RubricGenerator 实例
+        generator: RubricGenerator instance
 
     Returns:
-        处理结果 dict
+        Processing result dict
     """
     query_id, info = item
     keyword = info.get("keyword", "")
@@ -471,15 +458,15 @@ def process_single(
         "second_cate": info.get("second_cate", ""),
         "third_cate": info.get("third_cate", ""),
         "success": result is not None,
-        "pipeline_result": result,  # 包含 checklist
+        "pipeline_result": result,  # contains checklist
     }
 
 
-# ==================== 保存格式 ====================
+# ==================== Save Format ====================
 
 def _flatten_record(record: dict) -> dict:
     """
-    压平为最终保存格式，仅保留 checklist：
+    Flatten to final save format, retaining only checklist:
     {
         "query_id": ...,
         "query": ...,
@@ -504,8 +491,8 @@ def _save_results(
     original_items: list[tuple],
 ) -> None:
     """
-    按原始输入顺序对结果排序后，压平为简洁格式保存到文件。
-    只保存成功的条目。
+    Sort results by original input order, flatten to concise format, and save to file.
+    Only saves successful records.
     """
     os.makedirs(os.path.dirname(output_file), exist_ok=True)
     order_map = {qid: idx for idx, (qid, _) in enumerate(original_items)}
@@ -522,7 +509,7 @@ def _save_results(
         json.dump(flattened, f, ensure_ascii=False, indent=2)
 
 
-# ==================== 主流程 ====================
+# ==================== Main Pipeline ====================
 
 def run(
     input_file: str = INPUT_FILE,
@@ -535,17 +522,17 @@ def run(
     retries: int = 20,
     max_samples: int = 200,
 ):
-    # 加载输入数据
-    _logger.info(f"加载输入数据: {input_file}")
+    # Load input data
+    _logger.info(f"Loading input data: {input_file}")
     with open(input_file, "r", encoding="utf-8") as f:
         data: dict = json.load(f)
 
     items = list(data.items())
     if max_samples > 0:
         items = items[:max_samples]
-    _logger.info(f"共 {len(items)} 条待处理")
+    _logger.info(f"Total {len(items)} records to process")
 
-    # 断点续传：读取已有输出
+    # Resume from checkpoint: read existing output
     existing_results: dict[str, dict] = {}
     if os.path.exists(output_file):
         try:
@@ -563,15 +550,15 @@ def run(
                             "checklist": {"checklist_questions": rec.get("checklist_questions", [])},
                         },
                     }
-            _logger.info(f"断点续传：已找到 {len(existing_results)} 条成功记录，跳过重复处理")
+            _logger.info(f"Resume: found {len(existing_results)} successful records, skipping duplicates")
         except Exception as e:
-            _logger.warning(f"读取已有结果失败，将从头开始: {e}")
+            _logger.warning(f"Failed to read existing results, starting from scratch: {e}")
 
-    # 过滤已处理成功的条目
+    # Filter already-processed records
     items_to_process = [
         (qid, info) for qid, info in items if qid not in existing_results
     ]
-    _logger.info(f"实际需要处理: {len(items_to_process)} 条")
+    _logger.info(f"Actually need to process: {len(items_to_process)} records")
 
     generator = RubricGenerator(
         base_url=base_url,
@@ -596,7 +583,7 @@ def run(
                 new_results.append(res)
             except Exception as e:
                 item = future_to_item[future]
-                _logger.error(f"❌ query_id={item[0]} 处理异常: {e}")
+                _logger.error(f"query_id={item[0]} processing error: {e}")
                 new_results.append({
                     "query_id": item[0],
                     "keyword": item[1].get("keyword", ""),
@@ -610,49 +597,49 @@ def run(
                 elapsed = time.time() - t_start
                 success_count = sum(1 for r in new_results if r.get("success"))
                 _logger.info(
-                    f"进度: {i}/{len(items_to_process)} | 成功: {success_count} | 耗时: {elapsed:.1f}s"
+                    f"Progress: {i}/{len(items_to_process)} | Success: {success_count} | Elapsed: {elapsed:.1f}s"
                 )
-                # 每 50 条中间保存一次
+                # Save every 50 records
                 _save_results(
                     output_file,
                     list(existing_results.values()) + new_results,
                     items,
                 )
 
-    # 最终保存
+    # Final save
     all_results = list(existing_results.values()) + new_results
     _save_results(output_file, all_results, items)
 
     total_elapsed = time.time() - t_start
     success_count = sum(1 for r in all_results if r.get("success"))
     _logger.info(
-        f"✅ 完成！总计: {len(all_results)} | 成功: {success_count} | "
-        f"失败: {len(all_results) - success_count} | 耗时: {total_elapsed:.1f}s"
+        f"Done! Total: {len(all_results)} | Success: {success_count} | "
+        f"Failed: {len(all_results) - success_count} | Elapsed: {total_elapsed:.1f}s"
     )
-    _logger.info(f"结果已保存至: {output_file}")
+    _logger.info(f"Results saved to: {output_file}")
 
 
-# ==================== 主入口 ====================
+# ==================== Entry Point ====================
 
 def main():
-    parser = argparse.ArgumentParser(description=" TICK-Q Checklist 生成器（仅 Step 1）")
+    parser = argparse.ArgumentParser(description="TICK-Q Checklist Generator (Step 1 only)")
     parser.add_argument(
         "--input",
         type=str,
         default=INPUT_FILE,
-        help="输入 JSON 文件（sampled_query_ids.json 格式）",
+        help="Input JSON file (sampled_query_ids.json format)",
     )
     parser.add_argument(
         "--output",
         type=str,
         default=OUTPUT_FILE,
-        help="输出 JSON 文件路径",
+        help="Output JSON file path",
     )
     parser.add_argument(
         "--api_key",
         type=str,
         default=None,
-        help="（可选）指定单个 API Key；不传则从内置 API_KEYS 列表随机选取",
+        help="(Optional) Specify a single API Key; if not provided, randomly select from built-in API_KEYS list",
     )
     parser.add_argument(
         "--base_url",
@@ -664,17 +651,17 @@ def main():
         "--model",
         type=str,
         default="",
-        help="模型名称",
+        help="Model name",
     )
-    parser.add_argument("--temperature", type=float, default=0.6, help="温度参数")
-    parser.add_argument("--max_tokens", type=int, default=4096, help="最大 token 数")
-    parser.add_argument("--workers", type=int, default=8, help="并发线程数")
-    parser.add_argument("--retries", type=int, default=20, help="失败重试次数")
+    parser.add_argument("--temperature", type=float, default=0.6, help="Temperature parameter")
+    parser.add_argument("--max_tokens", type=int, default=4096, help="Max token count")
+    parser.add_argument("--workers", type=int, default=8, help="Concurrent thread count")
+    parser.add_argument("--retries", type=int, default=20, help="Retry count on failure")
     parser.add_argument(
         "--max_samples",
         type=int,
         default=0,
-        help="最多处理多少条（0 表示全部）",
+        help="Max records to process (0 = all)",
     )
 
     args = parser.parse_args()
