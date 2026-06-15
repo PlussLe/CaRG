@@ -1,5 +1,5 @@
 """
-600 条子集采样 
+600-sample stratified subset sampling
 """
 
 import json
@@ -9,50 +9,51 @@ import argparse
 from collections import defaultdict
 from datetime import datetime
 
-# ── 路径配置 ──────────────────────────────────────────────────────────────────
+# ── Path configuration ─────────────────────────────────────────────────────────
 DATA_DIR   = ""
 OUTPUT_DIR = ""
 
-ALL_QUERY_PATH  = os.path.join(DATA_DIR, "sampled_query_ids.json")   # 全量 3177 条
-SAMPLE_600_PATH = os.path.join(DATA_DIR, "sampled_querys_600.json")  # 采样结果
+ALL_QUERY_PATH  = os.path.join(DATA_DIR, "sampled_query_ids.json")   # Full set (3177 entries)
+SAMPLE_600_PATH = os.path.join(DATA_DIR, "sampled_querys_600.json")  # Sampling result
 
-# 待处理的模型（detail json 前缀）
+# Models to process (detail JSON prefix)
 MODELS = [
 ]
 
 DETAIL_SUFFIX = ""
 
-# 采样随机种子（固定保证可复现）
+# Random seed for sampling (fixed for reproducibility)
 RANDOM_SEED = 42
 TARGET      = 600
 
-# ── 维度配置 ──────────────────────────────────────────────────────────────────
+# ── Dimension configuration ────────────────────────────────────────────────────
 score_dims = ["intent_depth", "actionability", "mece_structure", "total_score"]
 dim_labels = {
-    "intent_depth":    "意图穿透力 (Intent Depth)",
-    "actionability":   "判分实操性 (Actionability)",
-    "mece_structure":  "维度正交性 (MECE Structure)",
-    "total_score":     "综合总分 (Total Score)",
+    "intent_depth":    "Intent Depth",
+    "actionability":   "Actionability",
+    "mece_structure":  "MECE Structure",
+    "total_score":     "Total Score",
 }
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Step 1: 分层采样 600 条
+# Step 1: Stratified sampling of 600 entries
 # ══════════════════════════════════════════════════════════════════════════════
 def step1_sample():
     """
-    从全量 sampled_query_ids.json 中按 first_cate 比例分层采样 600 条，
-    保存到 sampled_querys_600.json。
-    随机种子: RANDOM_SEED=42
+    Stratified sample 600 entries from the full sampled_query_ids.json
+    according to the proportion of each first_cate category.
+    Result is saved to sampled_querys_600.json.
+    Random seed: RANDOM_SEED=42
     """
     random.seed(RANDOM_SEED)
 
     with open(ALL_QUERY_PATH, encoding="utf-8") as f:
         data = json.load(f)
     total = len(data)
-    print(f"[Step1] 全量条数: {total}")
+    print(f"[Step1] Total entries: {total}")
 
-    # 按 first_cate 分组
+    # Group by first_cate
     groups = defaultdict(dict)
     for k, v in data.items():
         groups[v["first_cate"]][k] = v
@@ -60,7 +61,7 @@ def step1_sample():
     cat_counts    = {cat: len(items) for cat, items in groups.items()}
     total_items   = sum(cat_counts.values())
 
-    # 按比例分配名额（floor + 余数补给小数部分最大的分类）
+    # Proportional allocation (floor + remainder goes to categories with largest fractional part)
     allocations = {cat: int(TARGET * cnt / total_items) for cat, cnt in cat_counts.items()}
     allocated   = sum(allocations.values())
     remainder   = TARGET - allocated
@@ -72,11 +73,11 @@ def step1_sample():
     for cat, _ in remainders[:remainder]:
         allocations[cat] += 1
 
-    print(f"[Step1] 分配结果（共 {sum(allocations.values())} 条）:")
+    print(f"[Step1] Allocation result (total {sum(allocations.values())} entries):")
     for cat, n in sorted(allocations.items(), key=lambda x: -x[1]):
         print(f"         {cat}: {n}/{cat_counts[cat]}")
 
-    # 分层随机采样
+    # Stratified random sampling
     sampled = {}
     for cat, n in allocations.items():
         keys   = list(groups[cat].keys())
@@ -84,22 +85,22 @@ def step1_sample():
         for k in chosen:
             sampled[k] = groups[cat][k]
 
-    print(f"[Step1] 实际采样总数: {len(sampled)}")
+    print(f"[Step1] Actual sampled count: {len(sampled)}")
     with open(SAMPLE_600_PATH, "w", encoding="utf-8") as f:
         json.dump(sampled, f, ensure_ascii=False, indent=2)
-    print(f"[Step1] 已保存: {SAMPLE_600_PATH}\n")
+    print(f"[Step1] Saved: {SAMPLE_600_PATH}\n")
 
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 入口
+# Entry point
 # ══════════════════════════════════════════════════════════════════════════════
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="600 条子集采样 & 各模型结果筛选")
-    parser.add_argument("--step1", action="store_true", help="仅执行 Step1（采样）")
+    parser = argparse.ArgumentParser(description="600-sample stratified subset sampling & model result filtering")
+    parser.add_argument("--step1", action="store_true", help="Run Step 1 only (sampling)")
     args = parser.parse_args()
 
-    run_all = not args.step1 and not args.step2
+    run_all = not args.step1
 
     if args.step1 or run_all:
         step1_sample()
