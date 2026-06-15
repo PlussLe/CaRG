@@ -1,230 +1,102 @@
 """
-get_embedding.py
+get_dimension.py
 ~~~~~~~~~~~~~~~~
-读取 common_dimension_texts.json 和 specific_dimension_texts.json，
-使用本地 BGE-M3 模型生成 dense embedding，并将结果保存为 .npz 文件。
-
-输出文件:
-  data/common_dimension_embeddings.npz
-      - embeddings: shape (N, 1024)  float32
-      - texts: shape (N,)  str  (原始文本)
-
-  data/specific_dimension_embeddings.npz
-      - embeddings: shape (M, 1024)  float32
-      - texts: shape (M,)  str
-      - categories: shape (M,)  str  (所属一级类目)
+Extract dimension texts from dimensions_output_v2_aggregated.json.
+After removing the [Category] - prefix from dimension_name,
+concatenate with general_definition in the format "name: definition",
+and output common_dimensions and specific_dimensions for each first-level category separately.
 """
 
 import json
+import re
 import os
-import argparse
-from typing import List, Tuple
 
-import numpy as np
-import torch
-from transformers import AutoTokenizer, AutoModel
+# ==================== Path Configuration ====================
 
-# ==================== 配置 ====================
+INPUT_FILE = ""
+OUTPUT_DIR = ""
 
-DEFAULT_MODEL_PATH = (
-    
-)
-DEFAULT_DATA_DIR = (
- 
-)
+# ==================== Utility Functions ====================
 
-COMMON_INPUT = "common_dimension_texts.json"
-SPECIFIC_INPUT = "specific_dimension_texts.json"
-COMMON_OUTPUT = "common_dimension_embeddings.npz"
-SPECIFIC_OUTPUT = "specific_dimension_embeddings.npz"
-
-DEFAULT_BATCH_SIZE = 64
-DEFAULT_MAX_LENGTH = 512
+_PREFIX_RE = re.compile(r"^【[^】]*】\s*-\s*")
 
 
-# ==================== Embedding 工具 ====================
+def strip_prefix(dimension_name: str) -> str:
+    """Remove the [Category] - prefix from a dimension name and return the pure dimension name."""
+    return _PREFIX_RE.sub("", dimension_name).strip()
 
-class BGEEmbedder:
+
+def build_text(dim: dict) -> str:
     """
-    使用本地 BGE-M3 模型生成 dense embedding（CLS pooling + L2 归一化）。
+    Concatenate a single dimension record into embedding input text.
+    Format: "<pure_dimension_name>: <general_definition>"
     """
-
-    def __init__(self, model_path: str, device: str = "auto", max_length: int = 512):
-        print(f"[BGEEmbedder] 加载模型: {model_path}")
-        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
-        self.model = AutoModel.from_pretrained(model_path, dtype=torch.float16)
-
-        if device == "auto":
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        else:
-            self.device = torch.device(device)
-
-        self.model.to(self.device)
-        self.model.eval()
-        self.max_length = max_length
-        print(f"[BGEEmbedder] 使用设备: {self.device}")
-
-    @torch.no_grad()
-    def encode(self, texts: List[str], batch_size: int = 64) -> np.ndarray:
-        """
-        将文本列表编码为 numpy float32 数组，shape=(N, hidden_size)。
-        使用 CLS token 表示 + L2 归一化。
-        """
-        all_embeddings = []
-        total = len(texts)
-
-        for start in range(0, total, batch_size):
-            end = min(start + batch_size, total)
-            batch = texts[start:end]
-
-            encoded = self.tokenizer(
-                batch,
-                padding=True,
-                truncation=True,
-                max_length=self.max_length,
-                return_tensors="pt",
-            )
-            encoded = {k: v.to(self.device) for k, v in encoded.items()}
-
-            outputs = self.model(**encoded)
-            # BGE-M3: 取 CLS token (last_hidden_state[:, 0, :])
-            cls_emb = outputs.last_hidden_state[:, 0, :]  # (B, H)
-
-            # L2 归一化
-            cls_emb = torch.nn.functional.normalize(cls_emb, p=2, dim=-1)
-
-            all_embeddings.append(cls_emb.cpu().float().numpy())
-
-            done = end
-            print(f"\r  进度: {done}/{total} ({100*done/total:.1f}%)", end="", flush=True)
-
-        print()  # 换行
-        return np.vstack(all_embeddings)  # (N, H)
+    name = strip_prefix(dim.get("dimension_name", ""))
+    definition = dim.get("general_definition", "").strip()
+    return f"{name}: {definition}"
 
 
-# ==================== 数据加载 ====================
+# ==================== Main Logic ====================
 
-def load_common(json_path: str) -> Tuple[List[str], None]:
-    """加载 common_dimension_texts.json，返回 (texts, None)。"""
-    with open(json_path, "r", encoding="utf-8") as f:
+def extract_texts(input_file: str = INPUT_FILE):
+    """
+    Read the aggregated JSON and return:
+      common_texts   : list[str]           -- common dimension text list
+      specific_texts : dict[str, list[str]] -- {first-level category: text list}
+    """
+    with open(input_file, "r", encoding="utf-8") as f:
         data = json.load(f)
-    assert isinstance(data, list), "common_dimension_texts.json 应为 list 格式"
-    texts = [str(item).strip() for item in data if str(item).strip()]
-    print(f"[common] 共加载 {len(texts)} 条维度文本")
-    return texts
+
+    # ---------- common_dimensions ----------
+    common_texts = [
+        build_text(dim)
+        for dim in data.get("common_dimensions", [])
+    ]
+
+    # ---------- specific_dimensions ----------
+    specific_texts = {}
+    for cate, dims in data.get("specific_dimensions", {}).items():
+        specific_texts[cate] = [build_text(dim) for dim in dims]
+
+    return common_texts, specific_texts
 
 
-def load_specific(json_path: str) -> Tuple[List[str], List[str]]:
+def save_texts(common_texts, specific_texts, output_dir: str = OUTPUT_DIR):
     """
-    加载 specific_dimension_texts.json，返回 (texts, categories)。
-    json 结构: {类目: [text, ...], ...}
+    Save the extracted results as JSON files:
+      - common_dimension_texts.json
+      - specific_dimension_texts.json
     """
-    with open(json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    assert isinstance(data, dict), "specific_dimension_texts.json 应为 dict 格式"
+    os.makedirs(output_dir, exist_ok=True)
 
-    texts, categories = [], []
-    for cate, items in data.items():
-        for item in items:
-            t = str(item).strip()
-            if t:
-                texts.append(t)
-                categories.append(cate)
+    common_path = os.path.join(output_dir, "common_dimension_texts.json")
+    with open(common_path, "w", encoding="utf-8") as f:
+        json.dump(common_texts, f, ensure_ascii=False, indent=2)
+    print(f"[common] Total {len(common_texts)} entries, saved to: {common_path}")
 
-    print(f"[specific] 共加载 {len(texts)} 条维度文本，涵盖 {len(data)} 个类目")
-    return texts, categories
-
-
-# ==================== 主流程 ====================
-
-def run(
-    model_path: str = DEFAULT_MODEL_PATH,
-    data_dir: str = DEFAULT_DATA_DIR,
-    batch_size: int = DEFAULT_BATCH_SIZE,
-    max_length: int = DEFAULT_MAX_LENGTH,
-    device: str = "auto",
-):
-    os.makedirs(data_dir, exist_ok=True)
-
-    embedder = BGEEmbedder(model_path=model_path, device=device, max_length=max_length)
-
-    # ---------- common ----------
-    common_json = os.path.join(data_dir, COMMON_INPUT)
-    common_out = os.path.join(data_dir, COMMON_OUTPUT)
-
-    print(f"\n===== 处理 common_dimension_texts =====")
-    common_texts = load_common(common_json)
-    print(f"  开始编码，batch_size={batch_size}...")
-    common_embs = embedder.encode(common_texts, batch_size=batch_size)
-    np.savez_compressed(
-        common_out,
-        embeddings=common_embs,
-        texts=np.array(common_texts, dtype=object),
-    )
-    print(f"  已保存: {common_out}  shape={common_embs.shape}")
-
-    # ---------- specific ----------
-    specific_json = os.path.join(data_dir, SPECIFIC_INPUT)
-    specific_out = os.path.join(data_dir, SPECIFIC_OUTPUT)
-
-    print(f"\n===== 处理 specific_dimension_texts =====")
-    specific_texts, specific_cats = load_specific(specific_json)
-    print(f"  开始编码，batch_size={batch_size}...")
-    specific_embs = embedder.encode(specific_texts, batch_size=batch_size)
-    np.savez_compressed(
-        specific_out,
-        embeddings=specific_embs,
-        texts=np.array(specific_texts, dtype=object),
-        categories=np.array(specific_cats, dtype=object),
-    )
-    print(f"  已保存: {specific_out}  shape={specific_embs.shape}")
-
-    print("\n===== 全部完成 =====")
-    print(f"  common  embeddings : {common_out}")
-    print(f"  specific embeddings: {specific_out}")
+    specific_path = os.path.join(output_dir, "specific_dimension_texts.json")
+    with open(specific_path, "w", encoding="utf-8") as f:
+        json.dump(specific_texts, f, ensure_ascii=False, indent=2)
+    total_specific = sum(len(v) for v in specific_texts.values())
+    print(f"[specific] Total {total_specific} entries / {len(specific_texts)} categories, saved to: {specific_path}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="BGE-M3 维度文本 Embedding 生成工具")
-    parser.add_argument(
-        "--model_path",
-        type=str,
-        default=DEFAULT_MODEL_PATH,
-        help="BGE-M3 模型本地路径",
-    )
-    parser.add_argument(
-        "--data_dir",
-        type=str,
-        default=DEFAULT_DATA_DIR,
-        help="数据目录，需包含输入 JSON 文件，输出也写入该目录",
-    )
-    parser.add_argument(
-        "--batch_size",
-        type=int,
-        default=DEFAULT_BATCH_SIZE,
-        help="每批编码的文本数量（默认 64）",
-    )
-    parser.add_argument(
-        "--max_length",
-        type=int,
-        default=DEFAULT_MAX_LENGTH,
-        help="tokenizer 最大截断长度（默认 512）",
-    )
-    parser.add_argument(
-        "--device",
-        type=str,
-        default="auto",
-        help="指定设备，如 cuda / cpu / cuda:1，默认 auto",
-    )
-    args = parser.parse_args()
+    print(f"Reading: {INPUT_FILE}")
+    common_texts, specific_texts = extract_texts()
 
-    run(
-        model_path=args.model_path,
-        data_dir=args.data_dir,
-        batch_size=args.batch_size,
-        max_length=args.max_length,
-        device=args.device,
-    )
+    # Print first 3 examples
+    print("\n--- common_dimensions sample ---")
+    for t in common_texts[:3]:
+        print(" ", t[:100])
+
+    print("\n--- specific_dimensions sample (first 3 of first category) ---")
+    first_cate = next(iter(specific_texts), None)
+    if first_cate:
+        for t in specific_texts[first_cate][:3]:
+            print(" ", t[:100])
+
+    save_texts(common_texts, specific_texts)
 
 
 if __name__ == "__main__":
