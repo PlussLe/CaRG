@@ -1,30 +1,33 @@
 """
 cluster_dimensions.py
 ~~~~~~~~~~~~~~~~~~~~~
-对 common_dimension_texts 和 specific_dimension_texts 进行层次聚类，
-并从每个簇中挑选距质心最近的代表文本。
+Perform hierarchical clustering on common_dimension_texts and
+specific_dimension_texts, and pick the representative text closest
+to the centroid from each cluster.
 
-规则:
-  - 不预设簇数，改用余弦距离阈值控制粒度
-  - distance_threshold=0.15 意味着只有余弦相似度 > 0.85 的文本才会被聚在一起
-  - 使用 AgglomerativeClustering(metric='cosine', linkage='average')
-  - 对每个簇计算质心（簇内向量均值后 L2 归一化），挑选余弦距离最近的文本作为代表
+Rules:
+  - No preset cluster count; cosine-distance threshold controls granularity.
+  - distance_threshold=0.15 means only texts with cosine similarity > 0.85
+    are grouped into the same cluster.
+  - Uses AgglomerativeClustering(metric='cosine', linkage='average').
+  - For each cluster, compute the centroid (L2-normalised mean of cluster
+    vectors) and pick the text with the smallest cosine distance.
 
-输出格式（JSON）:
+Output format (JSON):
   common_dimension_cluster.json / specific_dimension_cluster.json
-      每个簇保留完整文本列表
+      Full text list per cluster
 
   common_cluster_processed.json
-      ["代表文本A", "代表文本B", ...]   # 每个簇一条
+      ["Representative text A", "Representative text B", ...]   # one per cluster
 
   specific_cluster_processed.json
       {
-          "美食": ["代表文本A", "代表文本B", ...],
-          "酒店": [...],
+          "Food": ["Representative text A", "Representative text B", ...],
+          "Hotel": [...],
           ...
       }
 
-使用方式:
+Usage:
   python cluster_dimensions.py
   python cluster_dimensions.py --distance_threshold 0.15 --data_dir /path/to/data
 """
@@ -36,14 +39,14 @@ import argparse
 import numpy as np
 from sklearn.cluster import AgglomerativeClustering
 
-# ==================== 配置 ====================
+# ==================== Configuration ====================
 
 DEFAULT_DATA_DIR = (
     ""
     "/rubric_generation/data"
 )
-# 余弦距离阈值：distance = 1 - cosine_similarity
-# 0.15 → 只有相似度 > 85% 的文本才会被归入同一簇
+# Cosine distance threshold: distance = 1 - cosine_similarity
+# 0.15 → only texts with similarity > 85% are grouped into the same cluster
 DEFAULT_DISTANCE_THRESHOLD = 0.15
 
 COMMON_TEXT_FILE = "common_dimension_texts.json"
@@ -56,7 +59,7 @@ COMMON_PROCESSED_OUTPUT = "common_cluster_processed.json"
 SPECIFIC_PROCESSED_OUTPUT = "specific_cluster_processed.json"
 
 
-# ==================== 聚类核心函数 ====================
+# ==================== Core Clustering Functions ====================
 
 def agglomerative_cluster(
     embeddings: np.ndarray,
@@ -64,13 +67,14 @@ def agglomerative_cluster(
     distance_threshold: float,
 ) -> tuple[dict, np.ndarray]:
     """
-    用层次聚类（余弦距离 + average linkage）对文本分组。
-    distance_threshold: 同簇内最大允许的余弦距离（= 1 - 余弦相似度）
-    embeddings: (N, D) float32，已 L2 归一化
+    Group texts using hierarchical clustering (cosine distance + average linkage).
+    distance_threshold: maximum cosine distance allowed within a cluster
+                        (= 1 - cosine similarity).
+    embeddings: (N, D) float32, L2-normalised.
 
-    返回:
-        clusters: {簇id(str): [文本列表]}
-        labels  : (N,) int，每条文本对应的簇编号
+    Returns:
+        clusters: {cluster_id(str): [text list]}
+        labels  : (N,) int, cluster index for each text
     """
     model = AgglomerativeClustering(
         n_clusters=None,
@@ -87,7 +91,7 @@ def agglomerative_cluster(
         clusters.setdefault(key, [])
         clusters[key].append(texts[idx])
 
-    # 按簇编号排序
+    # Sort by cluster index
     clusters = {str(i): clusters[str(i)] for i in range(n_clusters) if str(i) in clusters}
     return clusters, labels
 
@@ -99,16 +103,17 @@ def pick_representatives(
     texts: list,
 ) -> list:
     """
-    对每个簇计算质心（L2 归一化均值），挑出余弦距离最近的文本作为代表。
+    Compute the centroid for each cluster (L2-normalised mean), then pick
+    the text with the smallest cosine distance to that centroid.
 
-    参数:
-        clusters   : {簇id(str): [文本列表]}
-        labels     : (N,) 每条文本对应的簇编号（与 texts/embeddings 行对齐）
-        embeddings : (N, D) float32，已 L2 归一化
-        texts      : 与 embeddings 行对齐的文本列表
+    Args:
+        clusters   : {cluster_id(str): [text list]}
+        labels     : (N,) cluster index per text (aligned with texts/embeddings rows)
+        embeddings : (N, D) float32, L2-normalised
+        texts      : text list aligned with embeddings rows
 
-    返回:
-        representatives: 按簇编号排序的代表文本列表
+    Returns:
+        representatives: representative text list sorted by cluster index
     """
     text2idx = {t: i for i, t in enumerate(texts)}
     n_clusters = len(clusters)
@@ -124,17 +129,17 @@ def pick_representatives(
             representatives.append(cluster_texts[0])
             continue
 
-        # 取该簇所有向量
+        # Retrieve all vectors in this cluster
         cluster_indices = [text2idx[t] for t in cluster_texts]
         cluster_embs = embeddings[cluster_indices]  # (k, D)
 
-        # 质心 = 均值后 L2 归一化
+        # Centroid = mean then L2-normalise
         centroid = cluster_embs.mean(axis=0)
         norm = np.linalg.norm(centroid)
         if norm > 0:
             centroid = centroid / norm
 
-        # 余弦相似度 = 点积（向量已归一化）
+        # Cosine similarity = dot product (vectors already normalised)
         sims = cluster_embs @ centroid  # (k,)
         best_local = int(np.argmax(sims))
         representatives.append(cluster_texts[best_local])
@@ -149,27 +154,27 @@ def group_to_clusters(
     label: str = "",
 ) -> tuple[dict, np.ndarray]:
     """
-    统一入口：对任意数量的文本执行层次聚类。
-    距离阈值决定粒度，无需预设簇数。
+    Unified entry point: perform hierarchical clustering on any set of texts.
+    The distance threshold controls granularity; no preset cluster count needed.
 
-    返回:
-        clusters: {簇id(str): [文本列表]}
-        labels  : (N,) 簇编号数组
+    Returns:
+        clusters: {cluster_id(str): [text list]}
+        labels  : (N,) cluster index array
     """
     n = len(texts)
     if n == 1:
         return {"0": texts}, np.array([0])
-    print(f"  [{label}] {n} 条，执行 AgglomerativeClustering(distance_threshold={distance_threshold})...")
+    print(f"  [{label}] {n} entries, running AgglomerativeClustering(distance_threshold={distance_threshold})...")
     clusters, labels = agglomerative_cluster(embeddings, texts, distance_threshold)
-    print(f"  [{label}] → {len(clusters)} 簇")
+    print(f"  [{label}] → {len(clusters)} clusters")
     return clusters, labels
 
 
-# ==================== 主流程 ====================
+# ==================== Main Flow ====================
 
 def run(data_dir: str = DEFAULT_DATA_DIR, distance_threshold: float = DEFAULT_DISTANCE_THRESHOLD):
 
-    # ---------- 加载文本 ----------
+    # ---------- Load texts ----------
     common_texts: list = json.load(
         open(os.path.join(data_dir, COMMON_TEXT_FILE), encoding="utf-8")
     )
@@ -177,23 +182,23 @@ def run(data_dir: str = DEFAULT_DATA_DIR, distance_threshold: float = DEFAULT_DI
         open(os.path.join(data_dir, SPECIFIC_TEXT_FILE), encoding="utf-8")
     )
 
-    # ---------- 加载 embedding ----------
-    print("加载 common embeddings ...")
+    # ---------- Load embeddings ----------
+    print("Loading common embeddings ...")
     common_npz = np.load(os.path.join(data_dir, COMMON_EMB_FILE), allow_pickle=True)
     common_embs: np.ndarray = common_npz["embeddings"].astype(np.float32)   # (N, 1024)
     common_emb_texts: np.ndarray = common_npz["texts"]                      # (N,)
 
-    print("加载 specific embeddings ...")
+    print("Loading specific embeddings ...")
     specific_npz = np.load(os.path.join(data_dir, SPECIFIC_EMB_FILE), allow_pickle=True)
     specific_embs: np.ndarray = specific_npz["embeddings"].astype(np.float32)
     specific_emb_texts: np.ndarray = specific_npz["texts"]
     specific_emb_cats: np.ndarray = specific_npz["categories"]
 
-    # 建立 text -> embedding 的快速索引（common）
+    # Build text -> embedding fast index (common)
     common_text2idx = {t: i for i, t in enumerate(common_emb_texts)}
 
-    # ==================== common 聚类 ====================
-    print("\n===== common_dimension 聚类 =====")
+    # ==================== common clustering ====================
+    print("\n===== common_dimension clustering =====")
     ordered_embs = np.vstack([
         common_embs[common_text2idx[t]] for t in common_texts
     ])
@@ -201,29 +206,29 @@ def run(data_dir: str = DEFAULT_DATA_DIR, distance_threshold: float = DEFAULT_DI
         common_texts, ordered_embs, distance_threshold, label="common"
     )
 
-    # 保存完整簇信息
+    # Save full cluster info
     common_out_path = os.path.join(data_dir, COMMON_OUTPUT)
     with open(common_out_path, "w", encoding="utf-8") as f:
         json.dump(common_clusters, f, ensure_ascii=False, indent=2)
 
     total_texts = sum(len(v) for v in common_clusters.values())
-    print(f"  已保存: {common_out_path}  簇数={len(common_clusters)}  总条目={total_texts}")
+    print(f"  Saved: {common_out_path}  clusters={len(common_clusters)}  total_entries={total_texts}")
 
-    # 挑选每簇代表
+    # Pick representatives per cluster
     common_representatives = pick_representatives(
         common_clusters, common_labels, ordered_embs, common_texts
     )
     common_processed_path = os.path.join(data_dir, COMMON_PROCESSED_OUTPUT)
     with open(common_processed_path, "w", encoding="utf-8") as f:
         json.dump(common_representatives, f, ensure_ascii=False, indent=2)
-    print(f"  已保存: {common_processed_path}  代表数={len(common_representatives)}")
+    print(f"  Saved: {common_processed_path}  representatives={len(common_representatives)}")
 
-    # ==================== specific 聚类 ====================
-    print("\n===== specific_dimension 聚类（按类目） =====")
+    # ==================== specific clustering ====================
+    print("\n===== specific_dimension clustering (by category) =====")
     specific_result = {}
     specific_processed = {}
 
-    # 建立类目 -> (texts, embeddings) 映射
+    # Build category -> (texts, embeddings) mapping
     cat_text2emb = {}
     for i, (t, cat) in enumerate(zip(specific_emb_texts, specific_emb_cats)):
         cat_text2emb.setdefault(cat, {"texts": [], "embs": []})
@@ -232,7 +237,7 @@ def run(data_dir: str = DEFAULT_DATA_DIR, distance_threshold: float = DEFAULT_DI
 
     for cate, items in specific_texts_map.items():
         if cate not in cat_text2emb:
-            print(f"  [{cate}] 警告：embedding 中未找到该类目，跳过")
+            print(f"  [{cate}] Warning: category not found in embeddings, skipping")
             continue
 
         emb_lookup = {t: e for t, e in zip(cat_text2emb[cate]["texts"],
@@ -247,11 +252,11 @@ def run(data_dir: str = DEFAULT_DATA_DIR, distance_threshold: float = DEFAULT_DI
         )
         specific_result[cate] = clusters
 
-        # 挑选每簇代表
+        # Pick representatives per cluster
         reps = pick_representatives(clusters, labels, ordered_cat_embs, valid_texts)
         specific_processed[cate] = reps
 
-    # 保存完整簇信息
+    # Save full cluster info
     specific_out_path = os.path.join(data_dir, SPECIFIC_OUTPUT)
     with open(specific_out_path, "w", encoding="utf-8") as f:
         json.dump(specific_result, f, ensure_ascii=False, indent=2)
@@ -260,40 +265,40 @@ def run(data_dir: str = DEFAULT_DATA_DIR, distance_threshold: float = DEFAULT_DI
         sum(len(v) for v in cat_clusters.values())
         for cat_clusters in specific_result.values()
     )
-    print(f"\n  已保存: {specific_out_path}  类目数={len(specific_result)}  总条目={total_specific}")
+    print(f"\n  Saved: {specific_out_path}  categories={len(specific_result)}  total_entries={total_specific}")
 
-    # 保存代表文本
+    # Save representative texts
     specific_processed_path = os.path.join(data_dir, SPECIFIC_PROCESSED_OUTPUT)
     with open(specific_processed_path, "w", encoding="utf-8") as f:
         json.dump(specific_processed, f, ensure_ascii=False, indent=2)
 
     total_reps = sum(len(v) for v in specific_processed.values())
-    print(f"  已保存: {specific_processed_path}  类目数={len(specific_processed)}  代表总数={total_reps}")
+    print(f"  Saved: {specific_processed_path}  categories={len(specific_processed)}  total_representatives={total_reps}")
 
-    # ---------- 统计 ----------
-    print("\n===== 聚类结果统计 =====")
-    print(f"  common  : {len(common_clusters)} 簇 → {len(common_representatives)} 条代表")
+    # ---------- Statistics ----------
+    print("\n===== Clustering Result Statistics =====")
+    print(f"  common  : {len(common_clusters)} clusters → {len(common_representatives)} representatives")
     for cate, cat_clusters in specific_result.items():
         n_texts = sum(len(v) for v in cat_clusters.values())
         n_reps = len(specific_processed.get(cate, []))
-        print(f"  specific/{cate}: {len(cat_clusters)} 簇，共 {n_texts} 条 → {n_reps} 条代表")
+        print(f"  specific/{cate}: {len(cat_clusters)} clusters, {n_texts} entries → {n_reps} representatives")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="维度文本层次聚类工具（余弦距离阈值）")
+    parser = argparse.ArgumentParser(description="Dimension text hierarchical clustering tool (cosine distance threshold)")
     parser.add_argument(
         "--data_dir",
         type=str,
         default=DEFAULT_DATA_DIR,
-        help="数据目录（同时读取文本 JSON 和 embedding npz，输出也写入此处）",
+        help="Data directory (reads text JSON and embedding npz; outputs are also written here)",
     )
     parser.add_argument(
         "--distance_threshold",
         type=float,
         default=DEFAULT_DISTANCE_THRESHOLD,
         help=(
-            f"余弦距离阈值（默认 {DEFAULT_DISTANCE_THRESHOLD}）。"
-            "距离 = 1 - 余弦相似度，0.15 代表只有相似度 > 85%% 的文本才会聚在一起"
+            f"Cosine distance threshold (default {DEFAULT_DISTANCE_THRESHOLD}). "
+            "distance = 1 - cosine_similarity; 0.15 means only texts with similarity > 85%% are grouped together"
         ),
     )
     args = parser.parse_args()
